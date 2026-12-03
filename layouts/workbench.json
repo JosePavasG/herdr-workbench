@@ -14,7 +14,7 @@
           "id": "brand",
           "type": "block",
           "content": {
-            "mod": "workspace-chrome"
+            "mod": "workbench-chrome"
           },
           "size": {
             "px": 46
@@ -67,7 +67,7 @@
           "id": "sidebar-footer",
           "type": "block",
           "content": {
-            "mod": "workspace-chrome",
+            "mod": "workbench-chrome",
             "props": {
               "footer": true
             }

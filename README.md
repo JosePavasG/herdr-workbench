@@ -32,11 +32,11 @@ python3 scripts/install.py --dry-run
 python3 scripts/install.py --activate
 ```
 
-The installer adds the two themes, `layouts/workbench.json` and the six mods
+The installer adds the two themes, `layouts/workbench.json` and the seven mods
 (`workbench-spaces`, `workbench-sessions`, `workbench-tabs`, `workbench-usage`,
-`workbench-new-menu`, `workbench-picker`), runs `herdr-app check`, and selects the layout
+`workbench-new-menu`, `workbench-picker`, `workbench-chrome`), runs `herdr-app check`, and selects the layout
 only with `--activate`. Settings, shortcuts, machines, spaces, terminals and your previous
-layout stay as they are. To open the workbench switcher with Cmd+P, set
+layout stay as they are. The header search opens it; to open it with Cmd+P too, set
 `"cmd-p": "mod.open:workbench-picker"` in `keys.json`.
 
 For another app home, use `--home /path/to/herdr-app` or `HERDR_APP_HOME`. If a package

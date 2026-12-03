@@ -1,8 +1,9 @@
 herdr-workbench: customizations for the Herdr desktop app
 
 mods/workbench-spaces/main.js, mods/workbench-tabs/main.js, mods/workbench-new-menu/main.js,
-mods/workbench-sessions/main.js, mods/workbench-picker/main.js and layouts/workbench.json are modified
-derivatives of the spaces, tabs, new-menu, agents, picker and main layout shipped by Herdr.
+mods/workbench-sessions/main.js, mods/workbench-picker/main.js,
+mods/workbench-chrome/main.js and layouts/workbench.json are modified
+derivatives of the spaces, tabs, new-menu, agents, picker, workspace-chrome and main layout shipped by Herdr.
 Upstream: https://github.com/herdrdev/herdr-app
 Upstream license: Apache License 2.0 (included in LICENSE).
 
