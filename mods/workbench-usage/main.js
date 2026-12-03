@@ -16,7 +16,7 @@ const LIMIT_H = 32;
 const NOTE_H = 20;
 // Space above every provider but the first, so each one reads as its own group.
 const PROVIDER_GAP = 6;
-// Limit rows and notes start under the provider's name: head padding + icon + gap.
+// Limit rows start under the provider's name: head padding + icon + gap.
 const INDENT = 4 + 14 + 8;
 const PAD_B = 8;
 const FIT_SLACK = 4;
@@ -248,7 +248,7 @@ export default class Usage extends View {
       px += PAD_B + (providers.length ? 0 : LIMIT_H);
       providers.forEach((p, i) => {
         px += PROVIDER_H + (i ? PROVIDER_GAP : 0);
-        if (!this.folded.has(p.id)) px += p.limits.length * LIMIT_H + p.notes.length * NOTE_H;
+        if (!this.folded.has(p.id)) px += p.limits.length * LIMIT_H;
       });
       if (this.error) px += NOTE_H;
     }
@@ -335,7 +335,7 @@ export default class Usage extends View {
     const l = tightest(p);
     const head = h_flex().id(`provider-${p.id}`).h(PROVIDER_H).flex_none().gap(8).items_center().rounded(6).px(4).cursor_pointer()
       .hover((el) => el.bg(t.hover))
-      .tooltip(folded ? `Show ${p.name} limits` : `Hide ${p.name} limits`)
+      .tooltip([folded ? `Show ${p.name} limits` : `Hide ${p.name} limits`, ...(p.notes ?? [])].join("\n"))
       .on_click((_e, cx) => this.fold(p.id, cx))
       .child(this.icon(p.id, 14))
       .child(div().flex_none().text_size(12.5).text_color(t.foreground).child(p.name))
@@ -347,9 +347,7 @@ export default class Usage extends View {
     return v_flex().flex_none().when(!first, (el) => el.mt(PROVIDER_GAP))
       .child(head)
       .when(!folded, (el) => el
-        .children(p.limits.map((x) => this.limitRow(p, x, t, now)))
-        .children(p.notes.map((n, i) => h_flex().id(`note-${p.id}-${i}`).h(NOTE_H).flex_none().items_center().pl(INDENT).pr(4).text_size(10.5).text_color(t.dim)
-          .tooltip(n).child(div().min_w(0).truncate().child(n)))));
+        .children(p.limits.map((x) => this.limitRow(p, x, t, now))));
   }
 
   render(cx) {
