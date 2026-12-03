@@ -13,7 +13,7 @@ import { agents, panes, spaces, terminals, run, hc, theme, settings, props, clos
 // Same naming rule as workbench-tabs: a tab Herdr or a launcher named follows its
 // agent's live title (a renamed Claude or Antigravity chat), a name you gave stays.
 const clean = (s) => (s ?? "").replace(/^[^\p{L}\p{N}\p{Ps}\p{Pi}]+/u, "").replace(/^\[ [!.] \] /, "").trim();
-const isLauncherName = (name) => /^(Terminal|PowerShell|Claude|Antigravity( · [\w.-]+)?)$/.test(name ?? "");
+const isLauncherName = (name) => /^(Terminal|PowerShell|Claude|Antigravity( · [\w.-]+)?|Serial Console)$/.test(name ?? "");
 function tabLabel(tab) {
   const lead = panes().find((p) => p.tab === tab.id && p.program?.agent) ?? panes().find((p) => p.tab === tab.id);
   const prog = lead?.program?.name;

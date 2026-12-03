@@ -16,8 +16,9 @@ const clean = (s) => (s ?? "").replace(/^[^\p{L}\p{N}\p{Ps}\p{Pi}]+/u, "").repla
 
 // Names a launcher gives new tabs: they stand in until the agent sets its own title,
 // so they count as automatic, like an unnamed tab. "PowerShell" is the usual first
-// tab of a pinned Windows space.
-const isLauncherName = (name) => /^(Terminal|PowerShell|Claude|Antigravity( · [\w.-]+)?)$/.test(name ?? "");
+// tab of a pinned Windows space. A Serial Console tab falls back to a shell when the
+// console closes, so an agent started there follows its title too.
+const isLauncherName = (name) => /^(Terminal|PowerShell|Claude|Antigravity( · [\w.-]+)?|Serial Console)$/.test(name ?? "");
 
 // A tab Herdr or a launcher named (unnamed, after its program, or a launcher name)
 // follows its agent's live title, as the agents list does; a name the person gave stays.
@@ -63,7 +64,11 @@ export default class Tabs extends View {
     const f = focused();
     if (!f?.terminal) return null;
     const tab = spaces().flatMap(space => space.tabs ?? []).find(item => item.id === f.tab);
-    return tab?.name === "Serial Console" ? f.terminal : null;
+    if (tab?.name !== "Serial Console") return null;
+    // After the console closes the tab is a shell: Ctrl+A, Ctrl+Q would go to whatever
+    // runs there (an agent started in it), so only the console itself gets the button.
+    const program = panes().find(p => p.terminal === f.terminal)?.program;
+    return program?.agent || program?.shell ? null : f.terminal;
   }
 
   openSerial() {

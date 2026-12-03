@@ -54,8 +54,9 @@ function leadPanes(all) {
 
 // Names a launcher gives new tabs: they stand in until the agent sets its own title,
 // so they count as automatic, like an unnamed tab. "PowerShell" is the usual first
-// tab of a pinned Windows space.
-const isLauncherName = (name) => /^(Terminal|PowerShell|Claude|Antigravity( · [\w.-]+)?)$/.test(name ?? "");
+// tab of a pinned Windows space. A Serial Console tab falls back to a shell when the
+// console closes, so an agent started there follows its title too.
+const isLauncherName = (name) => /^(Terminal|PowerShell|Claude|Antigravity( · [\w.-]+)?|Serial Console)$/.test(name ?? "");
 
 function title(tab, l) {
   const prog = l?.program?.name;
