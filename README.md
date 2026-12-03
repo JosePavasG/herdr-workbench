@@ -10,6 +10,8 @@ computer from one window.
   stays in the list and reopens where it was with one click.
 - **Usage**: what is left of your Claude and Antigravity plans, per window.
 - **Tabs** that follow each agent's chat name, and a serial console.
+- **Go to** (`workbench-picker`): a quick switcher with the same logos, chat names and
+  computers as the sidebar.
 - The `workbench` layout (built-in `graphite` in dark mode, `workbench-light` in light mode), plus an optional neutral `workbench-dark` theme.
 
 ![Mascot states in the dark and light themes](mods/workbench-spaces/preview.svg)
@@ -30,11 +32,12 @@ python3 scripts/install.py --dry-run
 python3 scripts/install.py --activate
 ```
 
-The installer adds the two themes, `layouts/workbench.json` and the five mods
+The installer adds the two themes, `layouts/workbench.json` and the six mods
 (`workbench-spaces`, `workbench-sessions`, `workbench-tabs`, `workbench-usage`,
-`workbench-new-menu`), runs `herdr-app check`, and selects the layout only with
-`--activate`. Settings, shortcuts, machines, spaces, terminals and your previous layout
-stay as they are.
+`workbench-new-menu`, `workbench-picker`), runs `herdr-app check`, and selects the layout
+only with `--activate`. Settings, shortcuts, machines, spaces, terminals and your previous
+layout stay as they are. To open the workbench switcher with Cmd+P, set
+`"cmd-p": "mod.open:workbench-picker"` in `keys.json`.
 
 For another app home, use `--home /path/to/herdr-app` or `HERDR_APP_HOME`. If a package
 path already has different content, installation stops before writing anything. To

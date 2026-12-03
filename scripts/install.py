@@ -20,13 +20,14 @@ PAYLOAD = (
     Path("mods/workbench-sessions"),
     Path("mods/workbench-new-menu"),
     Path("mods/workbench-usage"),
+    Path("mods/workbench-picker"),
     Path("layouts/workbench.json"),
 )
 GENERATED = {"gpui-kit.d.ts", "herdr.d.ts", "jsconfig.json"}
 # Bytecode Python writes beside a mod's helpers is never part of the package.
 CACHES = ("__pycache__", "*.pyc")
 DEPENDENCIES = ("workspace-chrome", "agents", "tabs", "pane", "files", "changes", "workspace-status")
-MODS = ("workbench-sessions", "workbench-spaces", "workbench-tabs", "workbench-new-menu", "workbench-usage")
+MODS = ("workbench-sessions", "workbench-spaces", "workbench-tabs", "workbench-new-menu", "workbench-usage", "workbench-picker")
 
 
 def fingerprint(path: Path) -> dict[str, bytes]:
