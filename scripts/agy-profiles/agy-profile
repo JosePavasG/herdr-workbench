@@ -1,0 +1,37 @@
+#!/bin/sh
+# Run Antigravity with one of several Google accounts.
+# agy keeps a single session in the login Keychain (service "gemini",
+# account "antigravity"). Each profile's session is parked in its own
+# Keychain item and swapped in before agy starts, then saved back on exit.
+# Only one profile can run at a time on this Mac.
+set -eu
+PROFILE="${1:?usage: agy-profile <name> [agy args]}"; shift
+AGY="$HOME/.local/bin/agy"
+STATE="$HOME/.agy-profiles"; ACTIVE_FILE="$STATE/active"
+SVC=gemini; ACCT=antigravity
+mkdir -p "$STATE"
+
+read_item() { security find-generic-password -s "$1" -a "$ACCT" -w 2>/dev/null || true; }
+write_item() { security add-generic-password -U -s "$1" -a "$ACCT" -w "$2" >/dev/null; }
+park() { tok=$(read_item "$SVC"); [ -n "$tok" ] && write_item "$SVC-profile-$1" "$tok"; return 0; }
+
+ACTIVE=$(cat "$ACTIVE_FILE" 2>/dev/null || echo "")
+if [ "$ACTIVE" != "$PROFILE" ]; then
+    if pgrep -qx agy; then
+        echo "Antigravity ($ACTIVE) is already open. Close it before opening $PROFILE." >&2
+        exit 1
+    fi
+    [ -n "$ACTIVE" ] && park "$ACTIVE"
+    tok=$(read_item "$SVC-profile-$PROFILE")
+    if [ -n "$tok" ]; then
+        write_item "$SVC" "$tok"
+    else
+        security delete-generic-password -s "$SVC" -a "$ACCT" >/dev/null 2>&1 || true
+        echo "First time for profile '$PROFILE': sign in with its Google account." >&2
+    fi
+    echo "$PROFILE" > "$ACTIVE_FILE"
+fi
+status=0
+"$AGY" "$@" || status=$?
+park "$PROFILE"
+exit $status

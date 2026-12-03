@@ -1,0 +1,15 @@
+[tui]
+status_line_use_colors = true
+status_line = [
+  "model-with-reasoning",
+  "project-name",
+  "git-branch",
+  "context-used",
+  "five-hour-limit",
+  "weekly-limit",
+  "branch-changes",
+  "used-tokens",
+  "context-window-size",
+  "permissions",
+  "thread-name",
+]

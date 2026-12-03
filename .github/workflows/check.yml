@@ -1,0 +1,30 @@
+name: Check package
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  portable-checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: python3 -m unittest discover -s tests -p 'test_*.py' -v
+      - run: node tests/mascot-motion.cjs
+      - run: python3 scripts/generate_themes.py
+      - run: python3 scripts/generate_critters.py
+      - run: python3 scripts/generate_preview.py
+      - run: git diff --exit-code -- themes mods/workbench-spaces/critters mods/workbench-spaces/preview.svg
+  windows-checks:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements-windows.txt
+      - run: python -m unittest discover -s tests -p 'test_*.py' -v

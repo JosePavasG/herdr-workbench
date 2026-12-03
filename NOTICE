@@ -1,0 +1,17 @@
+herdr-workbench: customizations for the Herdr desktop app
+
+mods/workbench-spaces/main.js, mods/workbench-tabs/main.js, mods/workbench-new-menu/main.js,
+mods/workbench-sessions/main.js and layouts/workbench.json are modified derivatives of the spaces, tabs,
+new-menu, agents and main layout shipped by Herdr.
+Upstream: https://github.com/herdrdev/herdr-app
+Upstream license: Apache License 2.0 (included in LICENSE).
+
+Modifications by the herdr-workbench contributors include compact rows, connection
+labels, a session history, a usage panel, stable fallback labels and pixel mascot assignments,
+and mascot expressions and native motion driven by live space status.
+The SVG mascots, packaging scripts, tests and documentation were created
+for these customizations.
+
+Visual research: Pixelherd by jzetterman, Herdr Critters by izerozlu,
+and Sit & Watch by funny-it-worked-last-time-gsv. Their code, fonts and art
+are not included. The mascots in this repository are original pixel grids.

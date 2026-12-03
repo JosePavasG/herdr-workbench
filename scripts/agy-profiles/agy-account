@@ -1,0 +1,5 @@
+#!/bin/sh
+# Antigravity with one account, named after this file: copy or link it as
+# agy-<account> (for example agy-work) next to agy-profile, and add <account> to
+# antigravityAccounts in <app-home>/workbench.json.
+name=$(basename "$0"); exec "$HOME/.local/bin/agy-profile" "${name#agy-}" "$@"
