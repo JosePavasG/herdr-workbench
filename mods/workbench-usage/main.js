@@ -14,6 +14,7 @@ const HEADER_H = 34;
 const PROVIDER_H = 24;
 const LIMIT_H = 32;
 const NOTE_H = 20;
+const RESET_W = 58; // fixed so the clocks line up across rows ("23h 59m" fits)
 // Space above every provider but the first, so each one reads as its own group.
 const PROVIDER_GAP = 6;
 // Limit rows start under the provider's name: head padding + icon + gap.
@@ -322,7 +323,7 @@ export default class Usage extends View {
       .tooltip(`${l.label}: ${pct(l.remaining)} left${l.resets_label ? ` · resets ${l.resets_label}` : ""}`)
       .child(h_flex().gap(6).items_center().text_size(11.5)
         .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(l.label))
-        .when(Boolean(reset), (el) => el.child(h_flex().flex_none().gap(3).items_center().text_size(10.5).text_color(t.dim)
+        .when(Boolean(reset), (el) => el.child(h_flex().w(RESET_W).flex_none().gap(3).items_center().text_size(10.5).text_color(t.dim)
           .child(svg("mods/workspace-chrome/clock.svg").size(10).flex_none())
           .child(reset)))
         .child(div().w(32).flex_none().text_right().font_medium().text_color(color).child(pct(l.remaining))))
