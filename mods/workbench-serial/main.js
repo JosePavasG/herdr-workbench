@@ -562,6 +562,8 @@ export default class Serial extends View {
       .child(chip("t-folder", "Logs", false, () => exec("sh", ["-c", 'mkdir -p "$1" && open "$1"', "sh", p.folder.replace(/^~/, home())]).catch(() => {}), "Open the log folder"));
 
     // The log: one row per line, the newest at the bottom.
+    // Colours the device sent (ANSI): the theme's palette for a0..a15, true colour as sent.
+    const ansiColor = (fg) => !fg ? null : fg[0] === "#" ? fg : t[`ansi${fg.slice(1)}`] ?? null;
     const rowColor = (l) => l.k === "tx" ? t.accent : l.k === "sys" ? t.dim : ERROR_RE.test(l.s) ? t.ansi1 : WARN_RE.test(l.s) ? t.blocked : t.foreground;
     const selLo = this.sel ? Math.min(this.sel.a, this.sel.b) : Infinity, selHi = this.sel ? Math.max(this.sel.a, this.sel.b) : -Infinity;
     const log = lines.length
@@ -579,7 +581,12 @@ export default class Serial extends View {
               .when(l.n >= selLo && l.n <= selHi, (el) => el.bg(t.selected))
               .when(p.timestamps, (el) => el.child(div().flex_none().w(100).text_color(t.dim).child(stamp(l.t))))
               .child(div().flex_none().w(12).text_color(l.k === "tx" ? t.accent : t.dim).child(l.k === "tx" ? "→" : l.k === "sys" ? "•" : ""))
-              .child(div().flex_1().min_w(0).truncate().text_color(rowColor(l)).child(p.hex && l.k !== "sys" ? (l.h || "") : (l.s || " "))));
+              .child(l.c && !p.hex
+                ? h_flex().flex_1().min_w(0).overflow_hidden().children(l.c.map(([text, fg, bold, dim], j) => div().flex_none()
+                  .when(j === l.c.length - 1, (el) => el.flex_1().min_w(0).truncate())
+                  .text_color(ansiColor(fg) ?? rowColor(l)).when(bold, (el) => el.font_bold()).when(dim, (el) => el.opacity(0.6))
+                  .child(text)))
+                : div().flex_1().min_w(0).truncate().text_color(rowColor(l)).child(p.hex && l.k !== "sys" ? (l.h || "") : (l.s || " "))));
           }
           return out;
         }).track_scroll(this.scroll).size_full())

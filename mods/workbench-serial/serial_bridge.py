@@ -43,6 +43,69 @@ PARTIAL_S = 0.15  # a line without a newline is shown after this much silence
 HEARTBEAT_S = 30
 RETRY_S = 0.7
 ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07")
+SGR = re.compile(r"\x1b\[([0-9;]*)m")
+
+
+def xterm256(n: int) -> str:
+    """An xterm 256-colour index as a palette name (a0..a15) or #rrggbb."""
+    if n < 16:
+        return f"a{n}"
+    if n < 232:
+        n -= 16
+        level = [0, 95, 135, 175, 215, 255]
+        return "#%02x%02x%02x" % (level[n // 36], level[n // 6 % 6], level[n % 6])
+    g = 8 + (n - 232) * 10
+    return "#%02x%02x%02x" % (g, g, g)
+
+
+def segments(text: str) -> list | None:
+    """Colour runs of a line with SGR codes: [[text, fg, bold, dim], ...]; None without any.
+
+    fg is "a0".."a15" (the theme's ANSI palette), "#rrggbb" (true colour) or "".
+    Other escape sequences are dropped; the style resets at the end of each line.
+    """
+    if "\x1b[" not in text:
+        return None
+    out: list = []
+    fg, bold, dim = "", False, False
+    pos = 0
+    for m in SGR.finditer(text):
+        chunk = ANSI.sub("", text[pos:m.start()])
+        if chunk:
+            out.append([chunk, fg, bold, dim])
+        pos = m.end()
+        codes = [int(c) if c else 0 for c in m.group(1).split(";")]
+        i = 0
+        while i < len(codes):
+            c = codes[i]
+            if c == 0:
+                fg, bold, dim = "", False, False
+            elif c == 1:
+                bold = True
+            elif c == 2:
+                dim = True
+            elif c == 22:
+                bold = dim = False
+            elif 30 <= c <= 37:
+                fg = f"a{c - 30}"
+            elif 90 <= c <= 97:
+                fg = f"a{c - 82}"
+            elif c == 39:
+                fg = ""
+            elif c == 38 and i + 1 < len(codes):
+                if codes[i + 1] == 5 and i + 2 < len(codes):
+                    fg = xterm256(codes[i + 2])
+                    i += 2
+                elif codes[i + 1] == 2 and i + 4 < len(codes):
+                    fg = "#%02x%02x%02x" % tuple(max(0, min(255, v)) for v in codes[i + 2:i + 5])
+                    i += 4
+            elif c == 48 and i + 1 < len(codes):
+                i += 2 if codes[i + 1] == 5 else 4 if codes[i + 1] == 2 else 0  # backgrounds are ignored
+            i += 1
+    chunk = ANSI.sub("", text[pos:])
+    if chunk:
+        out.append([chunk, fg, bold, dim])
+    return [[("".join(ch for ch in t if ch >= " ")), f, b, d] for t, f, b, d in out] or None
 ENDINGS = {"LF": b"\n", "CR": b"\r", "CRLF": b"\r\n", "None": b""}
 PARITY = {"None": "N", "Even": "E", "Odd": "O", "Mark": "M", "Space": "S"}
 
@@ -108,15 +171,20 @@ class Session:
         t = t or time.time()
         if isinstance(data, bytes):
             raw = data
-            text = ANSI.sub("", data.decode("utf-8", "replace")).replace("\t", "    ")
+            decoded = data.decode("utf-8", "replace").replace("\t", "    ")
+            colored = segments(decoded)
+            text = ANSI.sub("", decoded)
         else:
             raw = data.encode("utf-8", "replace")
             text = data
+            colored = None
         text = "".join(ch for ch in text if ch >= " " or ch == "\t")
         self.seq += 1
         line = {"n": self.seq, "t": round(t, 3), "k": kind, "s": text[:LINE_MAX]}
         if kind != "sys":
             line["h"] = raw[:LINE_MAX // 3].hex(" ")
+        if colored:
+            line["c"] = colored
         self.lines.append(line)
         if len(self.lines) > TAIL_MAX:
             del self.lines[: len(self.lines) - TAIL_MAX]

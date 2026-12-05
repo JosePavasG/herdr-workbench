@@ -206,6 +206,8 @@ the system Python: `/usr/bin/python3 -m pip install --user pyserial`.
 - **The log:** time of each line (ms), **Hex** view, **Pause** (data keeps arriving and
   recording), **Clear**, **Filter**, errors in red and warnings in amber. It keeps the
   last 1,500 lines.
+- **Colours:** ANSI colours the device sends (16 colours, 256 and true colour, bold) are
+  shown in the log; copies and recordings keep the plain text.
 - **Autoscroll:** on by default; turn it off (like the Arduino IDE's box) to keep the view
   still while lines keep arriving.
 - **Copy:** drag over lines to select them (dragging past the edge scrolls; double-click
