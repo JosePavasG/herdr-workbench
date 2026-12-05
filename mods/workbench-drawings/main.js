@@ -70,15 +70,17 @@ export default class Drawings extends View {
     cx.timer.every(POLL_MS, (cx) => this.poll(cx));
   }
 
-  // The chat to show: one picked with the chips, else the focused agent's chat when it
-  // uses the skill, else the one that acted last.
+  // The chat to show: one picked with the chips, else the focused agent's chat, and
+  // nothing when that chat doesn't use the skill. With no agent focused (a shell), the
+  // chat that acted last.
   choose() {
     const list = this.sessions;
     const picked = list.find((s) => s.name === this.chosen);
     if (picked) return picked;
     const f = agents().find((a) => a.focused);
-    const names = f ? [clean(f.title), clean(f.tab_name), clean(f.pane_name)] : [];
-    return list.find((s) => names.includes(s.name)) ?? list[0] ?? null;
+    if (!f) return list[0] ?? null;
+    const names = [clean(f.title), clean(f.tab_name), clean(f.pane_name)];
+    return list.find((s) => names.includes(s.name)) ?? null;
   }
 
   poll(cx) {
@@ -171,6 +173,23 @@ export default class Drawings extends View {
       .child(div().flex_1())
       .children(extra);
 
+    const chips = () => h_flex().id("drawings-chats").px(12).pb(6).gap(4).flex_none().overflow_x_scroll()
+      .children(this.sessions.map((x, i) => {
+        const on = x.name === s?.name;
+        return h_flex().id(`chat-${i}`).h(22).px(8).gap(5).items_center().rounded(6).flex_none().cursor_pointer()
+          .bg(on ? t.selected : t.chrome).text_size(11).text_color(on ? t.foreground : t.dim)
+          .tooltip(on && this.chosen ? "Click to follow the focused chat again" : x.name)
+          .on_click((_e, cx) => { this.chosen = on && this.chosen ? null : x.name; this.session = this.choose(); cx.notify(); })
+          .child(div().size(6).rounded(3).bg(x.status === "busy" ? t.working : t.dim))
+          .child(div().max_w(150).truncate().child(x.name));
+      }));
+
+    if (!s && this.sessions.length) {
+      return shell.child(header([])).child(v_flex().px(12).py(8).gap(6).text_color(t.muted)
+        .child(div().child("This chat isn't using the drawings skill."))
+        .child(div().text_size(11.5).text_color(t.dim).child("Chats making drawings:")))
+        .child(chips());
+    }
     if (!s) {
       return shell.child(header([])).child(v_flex().px(12).py(8).gap(6).text_color(t.muted)
         .child(div().child("No chat is using the drawings skill."))
@@ -206,15 +225,7 @@ export default class Drawings extends View {
         div().text_size(10.5).text_color(t.dim).child(working ? "working" : `idle · ${ago(s.last)}`),
       ]))
       // One chip per chat that uses the skill.
-      .when(this.sessions.length > 1, (el) => el.child(h_flex().id("drawings-chats").px(12).pb(6).gap(4).flex_none().overflow_x_scroll()
-        .children(this.sessions.map((x, i) => {
-          const on = x.name === s.name;
-          return h_flex().id(`chat-${i}`).h(22).px(8).gap(5).items_center().rounded(6).flex_none().cursor_pointer()
-            .bg(on ? t.selected : t.chrome).text_size(11).text_color(on ? t.foreground : t.dim)
-            .tooltip(x.name).on_click((_e, cx) => { this.chosen = on && this.chosen ? null : x.name; this.session = this.choose(); cx.notify(); })
-            .child(div().size(6).rounded(3).bg(x.status === "busy" ? t.working : t.dim))
-            .child(div().max_w(150).truncate().child(x.name));
-        }))))
+      .when(this.sessions.length > 1 || Boolean(this.chosen), (el) => el.child(chips()))
       .child(v_flex().px(12).gap(4).flex_none()
         .child(h_flex().gap(6).items_center()
           .child(div().flex_1().min_w(0).truncate().font_medium().tooltip(s.name)
