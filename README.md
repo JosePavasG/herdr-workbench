@@ -193,7 +193,7 @@ reads the active account live and shows the last reading for the others.
 ## Serial
 
 Click **Serial** beside **Files**, or **+ → Serial Terminal**: a serial monitor for
-electronics in its own tab (`workbench-serial`), in Herdr's colors, with a Spanish interface. It needs PySerial for
+electronics in its own tab (`workbench-serial`), in Herdr's colors. It needs PySerial for
 the system Python: `/usr/bin/python3 -m pip install --user pyserial`.
 
 - **Port, Baud, 8N1** open floating pickers. Ports show their chip and USB VID:PID and
