@@ -69,6 +69,7 @@ export default class Serial extends View {
     this.orphans = [];
     this.handle = cx.focus_handle();
     this.scroll = VirtualListScrollHandle.new();
+    this.follow = true; // keep the newest line on screen until the user scrolls up
 
     this.input = InputState.new({ placeholder: "Send to the device…  (Enter)" });
     this.input.on("submit", (_e, cx) => this.send(cx));
@@ -136,6 +137,9 @@ export default class Serial extends View {
         if (st?.running && Date.now() / 1000 - st.updated < 10) found.push({ id, state: st });
       } catch {}
     }
+    // This tab's own session (the tab reloaded or Herdr restarted): take it back silently.
+    const mine = found.find((o) => o.id === this.prefs.lastSession);
+    if (mine && !this.session) { this.attach(mine.id, cx); return; }
     this.orphans = found;
     cx.notify();
   }
@@ -156,6 +160,7 @@ export default class Serial extends View {
   async ensureBridge() {
     if (this.state?.running && Date.now() / 1000 - this.state.updated < 10) return;
     this.session = this.session ?? `s${Date.now().toString(36)}`;
+    this.setPref("lastSession", this.session);
     const dir = this.dir;
     await exec("mkdir", ["-p", `${dir}/cmd`]);
     await exec("touch", [`${dir}/alive`]);
@@ -192,12 +197,9 @@ export default class Serial extends View {
       if (st) this.state = st;
       const tail = JSON.parse(await readTextFile(`${this.dir}/tail.json`) ?? "null");
       if (tail && tail.seq !== this.tailSeq) {
-        // Follow new lines only while the view is at its end (scrolling up stops following).
-        const off = this.scroll.offset().y, view = this.scroll.viewport_size().height, size = this.scroll.content_size().height;
-        const atEnd = size <= view + 1 || off + view >= size - ROW_H * 2;
         this.tailSeq = tail.seq;
         this.lines = tail.lines ?? [];
-        if (atEnd && !this.paused) this.scroll.scroll_to_bottom();
+        if (this.follow && !this.paused) this.scroll.scroll_to_bottom();
       }
     } catch {}
     this.reading = false;
@@ -224,6 +226,7 @@ export default class Serial extends View {
 
   attach(id, cx) {
     this.session = id;
+    this.setPref("lastSession", id);
     this.orphans = this.orphans.filter((o) => o.id !== id);
     exec("touch", [`${this.dir}/alive`]).catch(() => {});
     this.watch(cx);
@@ -293,6 +296,24 @@ export default class Serial extends View {
     }
     const shown = this.notice;
     cx.timer.after(15000, (cx) => { if (this.notice === shown) { this.notice = null; cx.notify(); } });
+    cx.notify();
+  }
+
+  // Wheel or trackpad: scrolling up stops following; scrolling back to the end resumes.
+  wheel(e, cx) {
+    const dy = e.delta_lines ? e.delta_lines.y : e.delta?.y ?? 0;
+    if (dy > 0 && this.follow) { this.follow = false; cx.notify(); return; }
+    if (dy < 0 && !this.follow) {
+      cx.timer.after(60, (cx) => {
+        const off = this.scroll.offset().y, view = this.scroll.viewport_size().height, size = this.scroll.content_size().height;
+        if (off + view >= size - ROW_H) { this.follow = true; cx.notify(); }
+      });
+    }
+  }
+
+  jumpToLatest(cx) {
+    this.follow = true;
+    this.scroll.scroll_to_bottom();
     cx.notify();
   }
 
@@ -424,7 +445,8 @@ export default class Serial extends View {
     // The log: one row per line, the newest at the bottom.
     const rowColor = (l) => l.k === "tx" ? t.accent : l.k === "sys" ? t.dim : ERROR_RE.test(l.s) ? t.ansi1 : WARN_RE.test(l.s) ? t.blocked : t.foreground;
     const log = lines.length
-      ? div().relative().flex_1().min_h(0)
+      ? div().id("serial-log-area").relative().flex_1().min_h(0)
+        .on_scroll_wheel((e, cx) => this.wheel(e, cx))
         .child(v_virtual_list("serial-log", lines.length, ROW_H, (i) => String(lines[i].n), (range) => {
           const out = [];
           for (let i = range.start; i < range.end; i++) {
@@ -495,7 +517,11 @@ export default class Serial extends View {
         .child(log ?? empty)
         .when(Boolean(orphanToast), (el) => el.child(orphanToast))
         .when(Boolean(noticeToast) && !orphanToast, (el) => el.child(noticeToast))
-        .when(Boolean(pausedToast), (el) => el.child(pausedToast)))
+        .when(Boolean(pausedToast), (el) => el.child(pausedToast))
+        .when(!this.follow && !this.paused && lines.length > 0, (el) => el.child(h_flex().id("latest").absolute().bottom(10).left_1_2().h(28).px(12).gap(6)
+          .items_center().rounded(14).border_1().border_color(t.accent).bg(t.raised).shadow_lg().cursor_pointer()
+          .text_size(11.5).text_color(t.foreground).hover((s) => s.bg(t.selected))
+          .tooltip("Follow new lines again").on_click((_e, cx) => this.jumpToLatest(cx)).child("↓ Latest"))))
       .child(sendBar);
   }
 }
