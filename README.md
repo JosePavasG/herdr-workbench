@@ -15,8 +15,6 @@ computer from one window.
 - **Files** (`workbench-files`): Herdr's file tree for the focused terminal's folder,
   hiding system and version-control clutter like VS Code (`.git`, `.DS_Store`,
   `Thumbs.db`, `.localized`…).
-- **Drawings**: a panel that follows a
-  [technical-drawings](https://github.com/JosePavasG/technical-drawings) run live.
 - **Go to** (`workbench-picker`): a quick switcher with the same logos, chat names and
   computers as the sidebar.
 - The `workbench` layout (built-in `graphite` in dark mode, `workbench-light` in light mode), plus an optional neutral `workbench-dark` theme.
@@ -223,37 +221,6 @@ files in `~/.config/herdr-app/data/workbench-serial/`; a session without a tab e
 after 30 seconds unless it records. Ports are opened on the computer running Herdr.
 On Windows, Serial still opens the terminal console (`serial_console.py`, with
 `requirements-windows.txt`).
-
-## Drawings
-
-A panel beside the chat for the
-[technical-drawings](https://github.com/JosePavasG/technical-drawings) skill: what each
-Claude chat using the skill is doing, live, with its sheets as they render.
-
-- **Only chats that use the skill.** A chat counts once it has used the skill (the
-  Skill tool, a file read from `skills/technical-drawings/`, or one of its scripts run).
-  Other chats never appear.
-- **The chat you're looking at.** Switching to a chat that doesn't use the skill hides
-  the panel, and going back to one that does reopens it. Opened by hand there, it lists
-  the chats that use the skill; a chip opens one (click it again to follow focus). From a
-  plain terminal, it shows the chat that acted last.
-- **What it's doing:** its latest step on top and the recent ones below (commands,
-  files written, sheets checked, its messages), with working or idle.
-- **Its run:** the skill keeps a `progress.json` beside the PDFs (stage, progress, the
-  previews and review notes) and lists the folder in
-  `~/.cache/technical-drawings/runs.json`; the panel takes the run the chat named
-  lately. A script that doesn't report still shows its latest `preview/<lang>/page_N.png`
-  set. A run quiet for 10 minutes shows as **Last run**.
-- **Sheets:** a thumbnail per sheet and the selected one at the panel's width. It
-  follows the newest render unless you just picked a sheet. **EN / ES** switches language.
-  **Left / Right** change sheet; a click or **Enter** opens it in the default viewer.
-- **Review:** Claude's notes for each sheet (ok, issue, fixed), with a mark on the thumbnail.
-- **Opens by itself** when a new run starts, under **Drawings** beside Files and Changes.
-
-The panel reads the chats on this computer (`~/.claude`), with the system
-`/usr/bin/python3` (`mods/workbench-drawings/activity.py`). Previews are copied to
-`~/.config/herdr-app/data/workbench-drawings`, because Herdr only shows images from its
-own folder.
 
 ## Use parts in your own layout
 

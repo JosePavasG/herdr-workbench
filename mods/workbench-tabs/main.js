@@ -1,6 +1,6 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex, ScrollHandle } from "gpui-base";
-import { appHome, nextCommand, spaces, panes, agents, run, openOverlay, theme, window, shared, layout, settings, focused, hc, readTextFile, checking, home } from "herdr";
+import { appHome, nextCommand, spaces, panes, agents, run, openOverlay, theme, window, shared, layout, settings, focused, hc } from "herdr";
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -35,9 +35,6 @@ function label(tab, lead) {
 
 // A Claude tab is renamed and handled through workbench-sessions' dialog and menu, so the
 // name goes to Claude (`/rename`) and matches Sessions and `claude --resume`.
-const DRAWINGS_POLL_MS = 2500;
-// A run started this recently opens the Drawings panel.
-const DRAWINGS_FRESH_S = 20;
 const isClaude = (program) => program?.key === "claude";
 const isAntigravity = (program) => /antigravity|agy/i.test(`${program?.key ?? ""} ${program?.name ?? ""}`);
 function claudeTarget(c, lead, name) {
@@ -59,37 +56,6 @@ export default class Tabs extends View {
           cx.notify();
         }
       }
-    });
-    // Watched here, in a block that's always running: the Drawings panel itself only
-    // starts once it's first shown.
-    this.drawingRuns = new Set();
-    if (!checking()) cx.timer.every(DRAWINGS_POLL_MS, cx => this.watchDrawings(cx));
-  }
-
-  // Opens the Drawings panel when a technical-drawings run starts on this computer,
-  // once per run. The skill lists the folders it reports in; terminals' drawings/
-  // folders are checked too.
-  watchDrawings(cx) {
-    if (this.drawingsBusy) return;
-    this.drawingsBusy = true;
-    cx.spawn(async () => {
-      let runs = [];
-      try { runs = JSON.parse(await readTextFile(`${home()}/.cache/technical-drawings/runs.json`) ?? "{}").runs ?? []; } catch {}
-      const local = panes().filter(p => p.terminal && !p.terminal.includes("/") && p.cwd).map(p => `${p.cwd}/drawings`);
-      const folders = [...new Set([...runs.map(r => r.dir), ...local])].slice(0, 12);
-      for (const folder of folders) {
-        try {
-          const data = JSON.parse(await readTextFile(`${folder}/progress.json`) ?? "null");
-          const key = `${folder}|${data?.run}`;
-          if (!data?.run || this.drawingRuns.has(key)) continue;
-          this.drawingRuns.add(key);
-          if (Date.now() / 1000 - (data.started ?? 0) > DRAWINGS_FRESH_S) continue;
-          run("layout.select", { stack: "panel-body", child: "drawings" });
-          run("layout.show", { id: "panel" });
-          break;
-        } catch {}
-      }
-      this.drawingsBusy = false;
     });
   }
 
@@ -232,8 +198,7 @@ export default class Tabs extends View {
       ? Math.max(10, (root.traffic_lights[0] + 64) / settings().zoom - (sidebar?.hidden ? 0 : sidebar?.size?.px ?? 0))
       : 10;
     const panel = find(root, "panel"), body = find(root, "panel-body");
-    // Herdr lists its own panels; Drawings (workbench-drawings) is always offered too.
-    const enabled = [...new Set([...(shared("workspace.panels") ?? ["files", "changes"]), "drawings"])];
+    const enabled = shared("workspace.panels") ?? ["files", "changes"];
     this.syncPanel(space, panel, body, enabled);
     const panelButton = (id, label, icon) => {
       const on = panel && !panel.hidden && body?.active === id;
@@ -266,7 +231,6 @@ export default class Tabs extends View {
           .child("Disconnect")))
       .when(enabled.includes("files"), el => el.child(panelButton("files", "Files", "mods/files/file.svg")))
       .when(enabled.includes("changes"), el => el.child(panelButton("changes", "Changes", "mods/changes/changes.svg")))
-      .when(enabled.includes("drawings"), el => el.child(panelButton("drawings", "Drawings", "mods/workbench-drawings/drawings.svg")))
       .when(w?.buttons, el => el.child(button("minimize", w.platform === "windows" ? svg("mods/tabs/win-min.svg").size(16) : "−", () => run("window.minimize")))
         .child(button("maximize", w.platform === "windows" ? svg(`mods/tabs/${w.maximized ? "win-restore" : "win-max"}.svg`).size(16) : "□", () => run("window.maximize")))
         .child(button("close-window", w.platform === "windows" ? svg("mods/tabs/win-close.svg").size(16) : svg("mods/pane/close.svg").size(13), () => run("window.close"))));

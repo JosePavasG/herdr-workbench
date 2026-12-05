@@ -153,13 +153,6 @@
                       "content": {
                         "mod": "changes"
                       }
-                    },
-                    {
-                      "id": "drawings",
-                      "type": "block",
-                      "content": {
-                        "mod": "workbench-drawings"
-                      }
                     }
                   ],
                   "active": "files"
