@@ -205,7 +205,8 @@ the system Python: `/usr/bin/python3 -m pip install --user pyserial`.
 - **Auto-reconnect:** a board that resets or is unplugged is reopened when it's back.
 - **The log:** time of each line (ms), **Hex** view, **Pause** (data keeps arriving and
   recording), **Clear**, **Filter**, errors in red and warnings in amber. It keeps the
-  last 1,500 lines.
+  last 1,500 lines; without **Record** nothing else is kept, and the bridge only appends
+  new lines to its working file instead of rewriting the history.
 - **Colours:** ANSI colours the device sends (16 colours, 256 and true colour, bold) are
   shown in the log; copies and recordings keep the plain text.
 - **Autoscroll:** on by default; turn it off (like the Arduino IDE's box) to keep the view

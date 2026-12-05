@@ -9,7 +9,9 @@ going while the tab or the window is closed:
 
     cmd/*.json   commands from the tab, handled in name order and deleted
     state.json   connection state, counters and settings (written atomically)
-    tail.json    the last lines received and sent, for the tab to show
+    live.jsonl   lines received and sent, one JSON object per line, only appended to;
+                 rewritten with the last TAIL_MAX lines when it passes LIVE_MAX lines
+                 (state.json "gen" goes up), so the disk only gets the new data
     alive        touched by the tab; without it for HEARTBEAT_S the session ends,
                  unless it is recording
 
@@ -36,9 +38,10 @@ except ImportError:  # reported to the tab through state.json / --list
     serial = None
     list_ports = None
 
-TAIL_MAX = 1500
+TAIL_MAX = 1500   # lines kept in memory and shown by the tab when not recording
+LIVE_MAX = 3000   # live.jsonl is cut back to TAIL_MAX lines past this
 LINE_MAX = 600
-FLUSH_S = 0.08  # how often tail.json is rewritten while data arrives
+FLUSH_S = 0.08  # how often new lines are appended to live.jsonl while data arrives
 PARTIAL_S = 0.15  # a line without a newline is shown after this much silence
 HEARTBEAT_S = 30
 RETRY_S = 0.7
@@ -148,6 +151,9 @@ class Session:
         self.want = False  # connected or trying to be
         self.error = ""
         self.lines: list[dict] = []
+        self.pending: list[dict] = []   # lines not yet appended to live.jsonl
+        self.gen = 0                    # bumped each time live.jsonl is rewritten
+        self.live_count = 0
         self.seq = 0
         self.dirty = True
         self.last_flush = 0.0
@@ -186,6 +192,7 @@ class Session:
         if colored:
             line["c"] = colored
         self.lines.append(line)
+        self.pending.append(line)
         if len(self.lines) > TAIL_MAX:
             del self.lines[: len(self.lines) - TAIL_MAX]
         self.dirty = True
@@ -217,6 +224,8 @@ class Session:
             "started": self.started,
             "connected_at": self.connected_at,
             "updated": time.time(),
+            "seq": self.seq,
+            "gen": self.gen,
             "pyserial": serial is not None,
         }
 
@@ -226,8 +235,26 @@ class Session:
             return
         self.last_flush = now
         self.dirty = False
-        write_json(os.path.join(self.dir, "tail.json"), {"seq": self.seq, "lines": self.lines})
+        live = os.path.join(self.dir, "live.jsonl")
+        if self.pending or self.live_count == 0 and not os.path.exists(live):
+            if self.live_count + len(self.pending) > LIVE_MAX or not os.path.exists(live):
+                self.rewrite_live()
+            else:
+                with open(live, "a", encoding="utf-8") as f:
+                    f.write("".join(json.dumps(x, ensure_ascii=False) + "\n" for x in self.pending))
+                self.live_count += len(self.pending)
+            self.pending = []
         write_json(os.path.join(self.dir, "state.json"), self.state())
+
+    def rewrite_live(self) -> None:
+        """live.jsonl from scratch with the lines in memory (the last TAIL_MAX)."""
+        path = os.path.join(self.dir, "live.jsonl")
+        tmp = f"{path}.tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write("".join(json.dumps(x, ensure_ascii=False) + "\n" for x in self.lines))
+        os.replace(tmp, path)
+        self.live_count = len(self.lines)
+        self.gen += 1
 
     # ---- port -----------------------------------------------------------
     def open(self) -> None:
@@ -398,6 +425,8 @@ class Session:
                 self.stop_record()
         elif op == "clear":
             self.lines = []
+            self.pending = []
+            self.rewrite_live()
         elif op == "quit":
             self.running = False
         self.dirty = True

@@ -26,6 +26,7 @@ const OPTIONS = {
 const ENDINGS = ["LF", "CR", "CRLF", "None"];
 const LOG_FOLDER = "~/Documents/Herdr Serial Logs";
 const HISTORY_MAX = 50;
+const TAIL_MAX = 1500; // lines the view keeps (the bridge keeps the same number)
 const ROW_H = 19;
 // The tab touches its session's "alive" file this often; the bridge ends a session
 // left without a tab (unless it records).
@@ -203,11 +204,24 @@ export default class Serial extends View {
     try {
       const st = JSON.parse(await readTextFile(`${this.dir}/state.json`) ?? "null");
       if (st) this.state = st;
-      const tail = JSON.parse(await readTextFile(`${this.dir}/tail.json`) ?? "null");
-      if (tail && tail.seq !== this.tailSeq) {
-        this.tailSeq = tail.seq;
-        this.lines = tail.lines ?? [];
-        if (this.prefs.autoscroll && this.follow && !this.paused) this.scroll.scroll_to_bottom();
+      // live.jsonl only grows: read the lines after the ones already read. When the bridge
+      // rewrites it (gen changes: cut back, or Clear), start again from its first line.
+      if (st && (st.gen !== this.liveGen || st.seq !== this.liveSeq)) {
+        const fresh = st.gen !== this.liveGen;
+        const from = fresh ? 1 : this.liveRead + 1;
+        const r = await exec("tail", ["-n", `+${from}`, `${this.dir}/live.jsonl`]).catch(() => null);
+        if (r?.code === 0) {
+          const text = r.stdout, end = text.lastIndexOf("\n");  // a line still being written waits
+          const rows = end < 0 ? [] : text.slice(0, end).split("\n");
+          const parsed = [];
+          for (const row of rows) { try { parsed.push(JSON.parse(row)); } catch {} }
+          this.liveRead = (fresh ? 0 : this.liveRead) + rows.length;
+          this.liveGen = st.gen;
+          this.liveSeq = !text || text.endsWith("\n") ? st.seq : null;  // partial: read again
+          const all = fresh ? parsed : this.lines.concat(parsed);
+          this.lines = all.length > TAIL_MAX ? all.slice(all.length - TAIL_MAX) : all;
+          if (this.prefs.autoscroll && this.follow && !this.paused) this.scroll.scroll_to_bottom();
+        }
       }
     } catch {}
     this.reading = false;
@@ -234,6 +248,7 @@ export default class Serial extends View {
 
   attach(id, cx) {
     this.session = id;
+    this.liveGen = undefined;  // read its live.jsonl from the start
     this.setPref("lastSession", id);
     this.orphans = this.orphans.filter((o) => o.id !== id);
     exec("touch", [`${this.dir}/alive`]).catch(() => {});
