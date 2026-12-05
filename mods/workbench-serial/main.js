@@ -502,7 +502,7 @@ export default class Serial extends View {
     // Status: connected · time · counters, or reconnecting, or the error.
     const status = connected
       ? `Connected ${since(st.connected_at)} · RX ${bytes(st.rx)} · TX ${bytes(st.tx)}`
-      : trying ? `Waiting for ${shortPort(st.settings?.port)}…` : st?.error ? st.error : "Disconnected";
+      : trying ? `Not connected, waiting for ${shortPort(st.settings?.port)}` : st?.error ? st.error : "Disconnected";
     const statusColor = connected ? t.done : trying ? t.blocked : st?.error ? t.ansi1 : t.dim;
 
     // The floating card each field opens.
@@ -549,7 +549,7 @@ export default class Serial extends View {
         .hover((s) => s.opacity(0.9))
         .tooltip(active ? "Close the port" : "Open the port")
         .on_click((_e, cx) => { active ? this.disconnect(cx) : this.connect(cx); })
-        .child(active ? "Disconnect" : "Connect"))
+        .child(trying && !connected ? "Stop waiting" : active ? "Disconnect" : "Connect"))
       .child(div().flex_1().min_w(0))
       .child(h_flex().w(340).flex_none().gap(6).items_center().justify_end()
         .child(div().size(8).rounded(4).flex_none().bg(statusColor))
@@ -609,8 +609,8 @@ export default class Serial extends View {
       : null;
 
     const empty = v_flex().flex_1().min_h(0).items_center().justify_center().gap(6).text_color(t.dim)
-      .child(div().text_size(13).text_color(t.muted).child(!this.pyserial ? "pyserial is missing" : active ? "Waiting for data…" : this.ports.length ? "Choose a port and Connect" : "Plug in a board"))
-      .child(div().text_size(11.5).child(!this.pyserial ? `Install it: ${PY} -m pip install --user pyserial` : active ? "Lines appear here as the device sends them." : "Ports refresh by themselves. Most boards use 115200 baud."));
+      .child(div().text_size(13).text_color(t.muted).child(!this.pyserial ? "pyserial is missing" : trying ? `${shortPort(st?.settings?.port)} isn't connected` : connected ? "Waiting for data…" : this.ports.length ? "Choose a port and Connect" : "Plug in a board"))
+      .child(div().text_size(11.5).child(!this.pyserial ? `Install it: ${PY} -m pip install --user pyserial` : trying ? "Plug the board back in and it reconnects by itself. Disconnect to stop waiting." : connected ? "Lines appear here as the device sends them." : "Ports refresh by themselves. Most boards use 115200 baud."));
 
     const canSend = connected && this.draft.trim().length > 0;
     const sendBar = h_flex().px(12).py(8).gap(8).items_center().flex_none().border_t_1().border_color(t.border)
@@ -640,7 +640,9 @@ export default class Serial extends View {
       : !this.follow && lines.length
         ? [div().flex_none().text_color(t.blocked).child("Scrolled up"),
           link("latest", "↓ Latest", t.accent, (_e, cx) => this.jumpToLatest(cx), "Follow new lines again")]
-        : [div().flex_none().text_color(active ? t.done : t.dim).child(active ? "● Live" : "○ Idle")];
+        : connected ? [div().flex_none().text_color(t.done).child("● Live")]
+          : trying ? [div().flex_none().text_color(t.blocked).child("○ Board not connected, waiting for it")]
+            : [div().flex_none().text_color(t.dim).child("○ Idle")];
     const picked = this.sel ? this.selectedLines().length : 0;
     const selection = picked
       ? [sep(), div().flex_none().text_color(this.copied ? t.done : t.foreground).child(this.copied ? `Copied ${plural(picked, "line")}` : `${plural(picked, "line")} selected`),
