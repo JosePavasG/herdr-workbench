@@ -246,6 +246,9 @@ export default class Drawings extends View {
       .tooltip(tip).on_click(action).child(label);
     const pdf = (d?.pdfs ?? []).find((p) => this.lang && p.toUpperCase().endsWith(`_${this.lang.toUpperCase()}.PDF`)) ?? (d?.pdfs ?? [])[0];
     const steps = s.steps ?? [];
+    // Thumbnails wrap into rows that fill the panel's width (about 64 px each).
+    const cols = Math.max(3, Math.floor((width + 6) / 70));
+    const thumbW = Math.floor((width - (cols - 1) * 6) / cols);
     const stepColor = (k) => k === "text" ? t.foreground : k === "review" ? t.accent : t.muted;
 
     return shell
@@ -271,14 +274,14 @@ export default class Drawings extends View {
           .child(div().h_full().rounded(2).bg(color).w(`${Math.max(2, Math.round((d.fraction ?? 0) * 100))}%`)))))
       .child(v_flex().id("drawings-body").flex_1().min_h(0).overflow_y_scroll().px(12).pt(10).pb(12).gap(10)
         // Thumbnails: one per sheet, its review mark in the corner.
-        .when(pages.length > 0, (el) => el.child(h_flex().id("drawings-thumbs").gap(6).overflow_x_scroll().flex_none()
+        .when(pages.length > 0, (el) => el.child(h_flex().id("drawings-thumbs").w(width).gap(6).flex_wrap().flex_none()
           .children(pages.map((p) => {
             const c = this.cached[`${this.lang}-${p}`];
             const on = p === this.page;
             return v_flex().id(`thumb-${p}`).relative().flex_none().gap(2).items_center().cursor_pointer()
               .on_click((_e, cx) => this.pick(p, cx))
-              .child(div().w(64).h(Math.round(64 / A3)).rounded(4).overflow_hidden().border_1().border_color(on ? t.accent : t.border).bg(t.background)
-                .when(Boolean(c), (el) => el.child(image(c.path).w(64).h(Math.round(64 / A3)))))
+              .child(div().w(thumbW).h(Math.round(thumbW / A3)).rounded(4).overflow_hidden().border_1().border_color(on ? t.accent : t.border).bg(t.background)
+                .when(Boolean(c), (el) => el.child(image(c.path).w(thumbW).h(Math.round(thumbW / A3)))))
               .child(div().text_size(10).text_color(on ? t.foreground : t.dim).child(String(p)))
               .when(Boolean(reviewOf(p)), (el) => el.child(div().absolute().top(-3).right(-3).child(badge(reviewOf(p)))));
           }))))
