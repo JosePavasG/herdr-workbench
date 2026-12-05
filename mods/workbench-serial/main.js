@@ -61,7 +61,7 @@ export default class Serial extends View {
     this.state = null;
     this.lines = [];
     this.sel = null;       // selected range of line numbers {a, b}
-    this.dragging = false;
+    this.anchor = null;    // line pressed, until the button is released
     this.copied = false;
     this.picker = null; // "port" | "baud" | "advanced"
     this.paused = false;
@@ -257,7 +257,7 @@ export default class Serial extends View {
     if (this.sel && e.keystroke === "cmd-c") {
       this.copySelection(cx);
     } else if (this.sel && e.key === "escape") {
-      this.sel = null;
+      this.clearSelection(cx);
       this.input.focus();
     } else if (e.key === "up" && h.length) {
       this.histIndex = Math.min(h.length - 1, this.histIndex + 1);
@@ -318,22 +318,43 @@ export default class Serial extends View {
     return lines[Math.max(0, Math.min(lines.length - 1, i))].n;
   }
 
+  // A plain click selects nothing and keeps following; a selection starts only when the
+  // pointer is dragged onto another line, on a double-click (one line) or a Shift+click.
   selectDown(e, cx) {
     if (e.bounds && e.local_position && e.local_position.x > e.bounds.width - 14) return;  // the scrollbar
     const n = this.rowAt(e);
     if (n === null) return;
-    this.sel = e.modifiers?.shift && this.sel ? { a: this.sel.a, b: n } : { a: n, b: n };
-    this.dragging = true;
+    if (e.modifiers?.shift && this.sel) this.select({ a: this.sel.a, b: n }, cx);
+    else if (e.click_count === 2) this.select({ a: n, b: n }, cx);
+    else {
+      this.anchor = n;  // a drag from here may become a selection
+      if (this.sel) this.clearSelection(cx);
+    }
+  }
+
+  selectMove(e, cx) {
+    if (this.anchor === null || e.pressed_button !== "left") return;
+    const n = this.rowAt(e);
+    if (n === null) return;
+    if (!this.sel && n !== this.anchor) this.select({ a: this.anchor, b: n }, cx);
+    else if (this.sel && n !== this.sel.b) { this.sel = { a: this.sel.a, b: n }; cx.notify(); }
+  }
+
+  select(range, cx) {
+    if (!this.sel) this.resumeFollow = this.follow;
+    this.sel = range;
     this.copied = false;
-    this.follow = false;
+    this.follow = false;  // hold the view still while selecting
     this.handle.focus();  // so Cmd+C reaches the log rather than the send box
     cx.notify();
   }
 
-  selectMove(e, cx) {
-    if (!this.dragging || e.pressed_button !== "left") return;
-    const n = this.rowAt(e);
-    if (n !== null && this.sel && n !== this.sel.b) { this.sel = { a: this.sel.a, b: n }; cx.notify(); }
+  // Clearing a selection goes back to following if the view was following before it.
+  clearSelection(cx) {
+    this.sel = null;
+    if (this.resumeFollow) this.jumpToLatest(cx);
+    this.resumeFollow = false;
+    cx.notify();
   }
 
   selectedLines() {
@@ -508,7 +529,7 @@ export default class Serial extends View {
         .on_scroll_wheel((e, cx) => this.wheel(e, cx))
         .on_mouse_down("left", (e, cx) => this.selectDown(e, cx))
         .on_mouse_move((e, cx) => this.selectMove(e, cx))
-        .on_window_mouse_up("left", () => { this.dragging = false; })
+        .on_window_mouse_up("left", () => { this.anchor = null; })
         .child(v_virtual_list("serial-log", lines.length, ROW_H, (i) => String(lines[i].n), (range) => {
           const out = [];
           for (let i = range.start; i < range.end; i++) {
@@ -559,7 +580,7 @@ export default class Serial extends View {
     const selection = picked
       ? [sep(), div().flex_none().text_color(this.copied ? t.done : t.foreground).child(this.copied ? `Copied ${plural(picked, "line")}` : `${plural(picked, "line")} selected`),
         link("sel-copy", "Copy", t.accent, (_e, cx) => this.copySelection(cx), "Copy to the clipboard (⌘C)"),
-        link("sel-clear", "✕", t.dim, (_e, cx) => { this.sel = null; this.input.focus(); cx.notify(); }, "Clear the selection (Esc)")]
+        link("sel-clear", "✕", t.dim, (_e, cx) => { this.clearSelection(cx); this.input.focus(); }, "Clear the selection (Esc)")]
       : [];
     const n = this.notice;
     const message = (text, color) => div().min_w(0).truncate().text_color(color).tooltip(text).child(text);

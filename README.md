@@ -206,7 +206,8 @@ the system Python: `/usr/bin/python3 -m pip install --user pyserial`.
 - **The log:** time of each line (ms), **Hex** view, **Pause** (data keeps arriving and
   recording), **Clear**, **Filter**, errors in red and warnings in amber. It keeps the
   last 1,500 lines.
-- **Copy:** drag over lines to select them (Shift+click extends), then ⌘C or **Copy**.
+- **Copy:** drag over lines to select them (double-click picks one, Shift+click extends),
+  then ⌘C or **Copy**. A plain click selects nothing and keeps auto-scroll.
   Lines are copied as shown, with the time and hex when those are on; Esc clears.
 - **Status bar:** under the log, a fixed strip for Live/Paused/Scrolled up, the selection
   and notices (recording saved, sessions without a tab, a missing line ending), so
