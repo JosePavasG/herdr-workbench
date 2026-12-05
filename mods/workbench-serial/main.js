@@ -376,19 +376,16 @@ export default class Serial extends View {
   }
 
   select(range, cx) {
-    if (!this.sel) this.resumeFollow = this.follow;
     this.sel = range;
     this.copied = false;
-    this.follow = false;  // hold the view still while selecting
     this.handle.focus();  // so Cmd+C reaches the log rather than the send box
     cx.notify();
   }
 
-  // Clearing a selection goes back to following if the view was following before it.
+  // Selecting doesn't touch autoscroll: rows are matched by line number, so the selection
+  // stays on its lines while new ones keep arriving.
   clearSelection(cx) {
     this.sel = null;
-    if (this.resumeFollow) this.jumpToLatest(cx);
-    this.resumeFollow = false;
     cx.notify();
   }
 
