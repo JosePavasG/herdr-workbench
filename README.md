@@ -206,23 +206,32 @@ Herdr or forces dark or light; **Record log** saves the raw bytes to a `.log` fi
 ## Drawings
 
 A panel beside the chat for the
-[technical-drawings](https://github.com/JosePavasG/technical-drawings) skill. The skill
-keeps a `progress.json` beside the PDFs it builds and lists those folders in
-`~/.cache/technical-drawings/runs.json`; the panel shows the latest run on this
-computer, wherever Claude writes it.
+[technical-drawings](https://github.com/JosePavasG/technical-drawings) skill: what each
+Claude chat using the skill is doing, live, with its sheets as they render.
 
-- **Opens by itself** when a new run starts, and stays under **Drawings** beside
-  **Files** and **Changes**.
-- **Stage and progress:** Drafting, Refining, Reviewing, Done or Error, the current
-  step and a progress bar.
+- **Only chats that use the skill.** A chat counts once it has used the skill (the
+  Skill tool, a file read from `skills/technical-drawings/`, or one of its scripts run).
+  Other chats never appear.
+- **The chat you're looking at**, if it uses the skill; otherwise the one that acted
+  last. With several, a chip per chat switches between them (click again to follow
+  focus).
+- **What it's doing:** its latest step on top and the recent ones below (commands,
+  files written, sheets checked, its messages), with working or idle.
+- **Its run:** the skill keeps a `progress.json` beside the PDFs (stage, progress, the
+  previews and review notes) and lists the folder in
+  `~/.cache/technical-drawings/runs.json`; the panel takes the run the chat named
+  lately. A script that doesn't report still shows its latest `preview/<lang>/page_N.png`
+  set. A run quiet for 10 minutes shows as **Last run**.
 - **Sheets:** a thumbnail per sheet and the selected one at the panel's width. It
   follows the newest render unless you just picked a sheet. **EN / ES** switches language.
   **Left / Right** change sheet; a click or **Enter** opens it in the default viewer.
 - **Review:** Claude's notes for each sheet (ok, issue, fixed), with a mark on the thumbnail.
-- **Open PDF** and **Folder**, plus the recent activity.
+- **Opens by itself** when a new run starts, under **Drawings** beside Files and Changes.
 
-Previews are copied to `~/.config/herdr-app/data/workbench-drawings`, because Herdr only
-shows images from its own folder.
+The panel reads the chats on this computer (`~/.claude`), with the system
+`/usr/bin/python3` (`mods/workbench-drawings/activity.py`). Previews are copied to
+`~/.config/herdr-app/data/workbench-drawings`, because Herdr only shows images from its
+own folder.
 
 ## Use parts in your own layout
 

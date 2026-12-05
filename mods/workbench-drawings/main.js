@@ -1,22 +1,23 @@
-// Drawings: follows a technical-drawings run live (the skill at
-// github.com/JosePavasG/technical-drawings). The skill keeps <work>/drawings/progress.json
-// up to date: stage, message, progress, the rendered sheet previews and the review notes.
-// This panel follows the latest run on this computer: the skill lists every folder it
-// reports in (~/.cache/technical-drawings/runs.json), and the folders of open terminals
-// are checked too. It shows the sheets as they render
-// (workbench-tabs opens the panel when a new run starts). Keys: Left/Right change sheet, Enter opens it in Preview.
+// Drawings: what each Claude chat using the technical-drawings skill is doing, live
+// (the skill: github.com/JosePavasG/technical-drawings). activity.py lists the running
+// chats that used the skill, with their latest steps and the run each works on; chats
+// that never used it don't appear. The run's progress.json (kept by the skill beside
+// its PDFs) gives the stage, the rendered sheets and the review notes.
+// The panel follows the chat you're looking at when it uses the skill, else the one
+// that acted last; with several, a row of chips switches between them.
+// Keys: Left/Right change sheet, Enter opens it in the default viewer.
 
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { panes, theme, layout, readTextFile, exec, appHome, home, checking } from "herdr";
+import { agents, theme, layout, readTextFile, exec, appHome, checking } from "herdr";
 
 const POLL_MS = 1500;
-// Kept by the skill (tdraw/progress.py), relative to home.
-const REGISTRY = ".cache/technical-drawings/runs.json";
 // Herdr shows images only from its own folder: previews are copied here.
 const CACHE = "data/workbench-drawings";
 // After a click on a sheet, new renders don't move the selection for this long.
 const MANUAL_MS = 20000;
+// A run quiet for this long is shown as the last run, not as current.
+const STALE_S = 600;
 const A3 = 420 / 297;
 const STAGES = {
   draft: ["Drafting", "working"],
@@ -46,15 +47,20 @@ const workName = (dir) => {
   const parts = dir.split(/[\\/]/).filter(Boolean);
   return /^(drawings|draft|out|output|pdf)$/i.test(parts[parts.length - 1] ?? "") ? parts[parts.length - 2] ?? "" : parts.pop() ?? "";
 };
+// A terminal title without Claude's status glyph, to match a chat's name.
+const clean = (s) => (s ?? "").replace(/^[^\p{L}\p{N}]+/u, "").trim();
 
 export default class Drawings extends View {
   init(_props, cx) {
-    this.data = null;
-    this.folder = null; // the folder with progress.json (usually <work>/drawings)
+    this.sessions = [];
+    this.session = null; // the chat shown
+    this.chosen = null; // a chat picked with the chips (its name)
+    this.data = null; // its run's progress.json
+    this.folder = null; // that run's folder
     this.lang = null;
     this.page = 1;
     this.picked = 0; // when a sheet was last chosen by hand
-    this.cached = {}; // "<lang>-<page>" -> { mtime, path (relative to app home) }
+    this.cached = {}; // "<lang>-<page>" -> { mtime, src, path (relative to app home) }
     this.lastMtime = 0;
     this.handle = cx.focus_handle();
     if (checking()) return;
@@ -64,13 +70,15 @@ export default class Drawings extends View {
     cx.timer.every(POLL_MS, (cx) => this.poll(cx));
   }
 
-  // Folders that may hold a progress.json: the skill's recent runs, then the
-  // drawings/ folder of each terminal on this computer.
-  async candidates() {
-    let runs = [];
-    try { runs = JSON.parse(await readTextFile(`${home()}/${REGISTRY}`) ?? "{}").runs ?? []; } catch {}
-    const local = panes().filter((p) => p.terminal && !p.terminal.includes("/") && p.cwd).map((p) => `${p.cwd}/drawings`);
-    return [...new Set([...runs.map((r) => r.dir), ...local])].slice(0, 16);
+  // The chat to show: one picked with the chips, else the focused agent's chat when it
+  // uses the skill, else the one that acted last.
+  choose() {
+    const list = this.sessions;
+    const picked = list.find((s) => s.name === this.chosen);
+    if (picked) return picked;
+    const f = agents().find((a) => a.focused);
+    const names = f ? [clean(f.title), clean(f.tab_name), clean(f.pane_name)] : [];
+    return list.find((s) => names.includes(s.name)) ?? list[0] ?? null;
   }
 
   poll(cx) {
@@ -80,14 +88,17 @@ export default class Drawings extends View {
     this.busy = Date.now();
     cx.spawn(async (cx) => {
       try {
-        let best = null;
-        // The run updated most recently is what Claude is doing now.
-        for (const folder of await this.candidates()) {
-          let data = null;
-          try { data = JSON.parse(await readTextFile(`${folder}/progress.json`) ?? "null"); } catch {}
-          if (data?.updated && (!best || data.updated > best.data.updated)) best = { folder, data };
-        }
-        if (best) await this.take(best.folder, best.data);
+        const r = await exec("/usr/bin/python3", [`${appHome()}/mods/workbench-drawings/activity.py`]);
+        if (r.code === 0) this.sessions = JSON.parse(r.stdout || "{}").sessions ?? [];
+        this.session = this.choose();
+        const folder = this.session?.run ?? null;
+        let data = null;
+        if (folder) { try { data = JSON.parse(await readTextFile(`${folder}/progress.json`) ?? "null"); } catch {} }
+        // No run reporting (a script on older code): the previews the chat rendered last.
+        const previews = this.session?.previews;
+        if (data?.updated) await this.take(folder, data);
+        else if (previews?.sheets?.length) await this.take(previews.dir, previews);
+        else { this.data = null; this.folder = folder; }
       } catch {}
       this.busy = 0;
       cx.notify();
@@ -95,6 +106,7 @@ export default class Drawings extends View {
   }
 
   async take(folder, data) {
+    if (folder !== this.folder) { this.lastMtime = 0; this.picked = 0; }
     this.folder = folder;
     this.data = data;
     const sheets = data.sheets ?? [];
@@ -149,6 +161,7 @@ export default class Drawings extends View {
   render() {
     const t = theme();
     const d = this.data;
+    const s = this.session;
     const width = Math.max(200, (find(layout(), "panel")?.size?.px ?? 368) - 24);
     const shell = v_flex().id("drawings").track_focus(this.handle).on_key_down((e, cx) => this.key(e, cx))
       .on_mouse_down("left", () => this.handle.focus())
@@ -158,44 +171,63 @@ export default class Drawings extends View {
       .child(div().flex_1())
       .children(extra);
 
-    if (!d) {
+    if (!s) {
       return shell.child(header([])).child(v_flex().px(12).py(8).gap(6).text_color(t.muted)
-        .child(div().child("No drawing run yet."))
-        .child(div().text_size(11.5).text_color(t.dim).child("Run the technical-drawings skill; this panel follows its latest run as the sheets render and get reviewed.")));
+        .child(div().child("No chat is using the drawings skill."))
+        .child(div().text_size(11.5).text_color(t.dim).child("Start the technical-drawings skill in a Claude chat; this panel shows what it does, the sheets as they render and its review notes.")));
     }
 
-    const [stageLabel, stageColor] = STAGES[d.stage] ?? [d.stage ?? "", "dim"];
+    const working = s.status === "busy";
+    const stale = d && Date.now() / 1000 - d.updated > STALE_S;
+    const [stageLabel, stageColor] = stale ? ["Last run", "dim"] : STAGES[d?.stage] ?? [d?.stage || "Sheets", "dim"];
     const color = t[stageColor] ?? t.dim;
     const pages = this.pageList();
-    const langs = [...new Set((d.sheets ?? []).map((s) => s.lang))];
+    const langs = [...new Set((d?.sheets ?? []).map((x) => x.lang))];
     const current = this.sheet();
     const cached = current && this.cached[`${current.lang}-${current.page}`];
-    const notes = (d.review ?? []).filter((r) => r.lang === this.lang && r.page === this.page);
+    const notes = (d?.review ?? []).filter((r) => r.lang === this.lang && r.page === this.page);
     const reviewOf = (page) => {
-      const list = (d.review ?? []).filter((r) => r.lang === this.lang && r.page === page);
+      const list = (d?.review ?? []).filter((r) => r.lang === this.lang && r.page === page);
       return list.length ? list[list.length - 1].status : null;
     };
     const badge = (status) => status === "issue" ? div().size(14).rounded(7).bg(t.ansi1).text_color(t.background).text_size(10).font_bold().flex().items_center().justify_center().child("!")
       : status ? div().size(14).rounded(7).bg(t.done).flex().items_center().justify_center().child(svg("mods/workspace-chrome/check.svg").size(10).text_color(t.background))
       : null;
     const button = (id, label, tip, action) => h_flex().id(id).h(24).px(8).items_center().rounded(6).flex_none()
-      .text_size(11.5).text_color(t.muted).bg(t.raised).cursor_pointer().hover((s) => s.text_color(t.foreground))
+      .text_size(11.5).text_color(t.muted).bg(t.raised).cursor_pointer().hover((st) => st.text_color(t.foreground))
       .tooltip(tip).on_click(action).child(label);
-    const pdf = (d.pdfs ?? []).find((p) => this.lang && p.toUpperCase().endsWith(`_${this.lang.toUpperCase()}.PDF`)) ?? (d.pdfs ?? [])[0];
+    const pdf = (d?.pdfs ?? []).find((p) => this.lang && p.toUpperCase().endsWith(`_${this.lang.toUpperCase()}.PDF`)) ?? (d?.pdfs ?? [])[0];
+    const steps = s.steps ?? [];
+    const stepColor = (k) => k === "text" ? t.foreground : k === "review" ? t.accent : t.muted;
 
     return shell
       .child(header([
-        div().px(6).h(18).rounded(5).flex().items_center().text_size(10.5).font_semibold().bg(color + "26").text_color(color).child(stageLabel),
-        div().text_size(10.5).text_color(t.dim).child(ago(d.updated)),
+        div().size(7).rounded(4).bg(working ? t.working : t.dim),
+        div().text_size(10.5).text_color(t.dim).child(working ? "working" : `idle · ${ago(s.last)}`),
       ]))
+      // One chip per chat that uses the skill.
+      .when(this.sessions.length > 1, (el) => el.child(h_flex().id("drawings-chats").px(12).pb(6).gap(4).flex_none().overflow_x_scroll()
+        .children(this.sessions.map((x, i) => {
+          const on = x.name === s.name;
+          return h_flex().id(`chat-${i}`).h(22).px(8).gap(5).items_center().rounded(6).flex_none().cursor_pointer()
+            .bg(on ? t.selected : t.chrome).text_size(11).text_color(on ? t.foreground : t.dim)
+            .tooltip(x.name).on_click((_e, cx) => { this.chosen = on && this.chosen ? null : x.name; this.session = this.choose(); cx.notify(); })
+            .child(div().size(6).rounded(3).bg(x.status === "busy" ? t.working : t.dim))
+            .child(div().max_w(150).truncate().child(x.name));
+        }))))
       .child(v_flex().px(12).gap(4).flex_none()
         .child(h_flex().gap(6).items_center()
-          .child(div().flex_1().min_w(0).truncate().font_medium().child(d.project || workName(this.folder ?? "")))
+          .child(div().flex_1().min_w(0).truncate().font_medium().tooltip(s.name)
+            .child(d?.project || (this.folder ? workName(this.folder) : s.name)))
+          .when(Boolean(d), (el) => el.child(div().px(6).h(18).rounded(5).flex().items_center().text_size(10.5).font_semibold().bg(color + "26").text_color(color).child(stageLabel)))
           .children(langs.length > 1 ? langs.map((l) => div().id(`lang-${l}`).px(6).h(18).rounded(5).flex().items_center().text_size(10.5).cursor_pointer()
             .bg(l === this.lang ? t.selected : t.chrome).text_color(l === this.lang ? t.foreground : t.dim)
             .on_click((_e, cx) => { this.lang = l; this.picked = Date.now(); cx.notify(); }).child(l.toUpperCase())) : []))
-        .child(div().truncate().text_size(11.5).text_color(t.muted).tooltip(d.message ?? "").child(d.message ?? ""))
-        .when(d.fraction != null && d.stage !== "done", (el) => el.child(div().h(3).w_full().rounded(2).bg(t.raised)
+        // What the chat is doing now: its latest step.
+        .when(steps.length > 0, (el) => el.child(h_flex().gap(6).items_start()
+          .child(div().w(44).flex_none().text_size(10.5).text_color(t.dim).pt(1).child(ago(steps[0].t)))
+          .child(div().flex_1().min_w(0).text_size(11.5).text_color(stepColor(steps[0].kind)).child(steps[0].text))))
+        .when(Boolean(d) && !stale && d.fraction != null && d.stage !== "done", (el) => el.child(div().h(3).w_full().rounded(2).bg(t.raised)
           .child(div().h_full().rounded(2).bg(color).w(`${Math.max(2, Math.round((d.fraction ?? 0) * 100))}%`)))))
       .child(v_flex().id("drawings-body").flex_1().min_h(0).overflow_y_scroll().px(12).pt(10).pb(12).gap(10)
         // Thumbnails: one per sheet, its review mark in the corner.
@@ -210,26 +242,28 @@ export default class Drawings extends View {
               .child(div().text_size(10).text_color(on ? t.foreground : t.dim).child(String(p)))
               .when(Boolean(reviewOf(p)), (el) => el.child(div().absolute().top(-3).right(-3).child(badge(reviewOf(p)))));
           }))))
-        // The selected sheet, fitted to the panel width; a click opens it in Preview.
-        .child(div().id("drawings-sheet").w(width).h(Math.round(width / A3)).flex_none().rounded(6).overflow_hidden()
+        // The selected sheet, fitted to the panel width; a click opens it.
+        .when(pages.length > 0, (el) => el.child(div().id("drawings-sheet").w(width).h(Math.round(width / A3)).flex_none().rounded(6).overflow_hidden()
           .border_1().border_color(t.border).bg(t.background).cursor_pointer()
           .tooltip(current ? `Sheet ${current.page} · ${base(current.png)} · click to open` : "")
           .on_click(() => { if (current) exec("open", [current.png]).catch(() => {}); })
           .when(Boolean(cached), (el) => el.child(image(cached.path).w(width).h(Math.round(width / A3))))
-          .when(!cached, (el) => el.flex().items_center().justify_center().text_color(t.dim).text_size(11.5)
-            .child(d.stage === "done" || pages.length ? "Loading preview…" : "Waiting for the first sheet…")))
+          .when(!cached, (el) => el.flex().items_center().justify_center().text_color(t.dim).text_size(11.5).child("Loading preview…"))))
+        .when(pages.length === 0, (el) => el.child(div().h(48).flex_none().rounded(6).border_1().border_color(t.border)
+          .flex().items_center().justify_center().text_size(11.5).text_color(t.dim).child("No sheets rendered yet")))
         .when(notes.length > 0, (el) => el.child(v_flex().gap(4).flex_none()
           .child(div().text_size(11).font_medium().text_color(t.dim).child(`Review · sheet ${this.page}`))
           .children(notes.map((n, i) => h_flex().id(`note-${i}`).gap(6).items_start()
             .child(div().mt(1).child(badge(n.status)))
             .child(div().flex_1().min_w(0).text_size(11.5).text_color(n.status === "issue" ? t.foreground : t.muted).child(n.note || n.status))))))
-        .child(h_flex().gap(6).flex_wrap().flex_none()
+        .when(Boolean(pdf) || Boolean(this.folder), (el) => el.child(h_flex().gap(6).flex_wrap().flex_none()
           .when(Boolean(pdf), (el) => el.child(button("open-pdf", "Open PDF", pdf ? base(pdf) : "", () => exec("open", [pdf]).catch(() => {}))))
-          .when(Boolean(this.folder), (el) => el.child(button("open-folder", "Folder", this.folder, () => exec("open", [this.folder]).catch(() => {})))))
-        .when((d.log ?? []).length > 0, (el) => el.child(v_flex().gap(2).flex_none()
-          .child(div().pt(4).text_size(11).font_medium().text_color(t.dim).child("Activity"))
-          .children((d.log ?? []).slice(-8).reverse().map((l, i) => h_flex().id(`log-${i}`).gap(6)
-            .child(div().w(44).flex_none().text_size(10.5).text_color(t.dim).child(ago(l.t)))
-            .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.muted).tooltip(l.message).child(l.message)))))));
+          .when(Boolean(this.folder), (el) => el.child(button("open-folder", "Folder", this.folder ?? "", () => exec("open", [this.folder]).catch(() => {}))))))
+        // The chat's recent steps, newest first.
+        .when(steps.length > 1, (el) => el.child(v_flex().gap(3).flex_none()
+          .child(div().pt(4).text_size(11).font_medium().text_color(t.dim).child(`Claude · ${s.name}`))
+          .children(steps.slice(1).map((x, i) => h_flex().id(`step-${i}`).gap(6).items_start()
+            .child(div().w(44).flex_none().text_size(10.5).text_color(t.dim).child(ago(x.t)))
+            .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(stepColor(x.kind)).tooltip(x.text).child(x.text)))))));
   }
 }
