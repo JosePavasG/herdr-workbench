@@ -112,7 +112,7 @@ export default class Serial extends View {
         else if (c === "connect") await this.connect(cx);
         else if (c === "disconnect") await this.disconnect(cx);
         else if (c === "toggle") active ? await this.disconnect(cx) : await this.connect(cx);
-        else if (c === "record" && this.state?.running) await this.command("record", { on: !this.state.record, folder: this.prefs.folder });
+        else if (c === "record" && this.state?.running) await this.toggleRecord(cx);
         else if (c === "clear") { await this.command("clear"); this.lines = []; }
         else if (c === "pause") this.togglePause(cx);
         else if (c === "reset") await this.command("reset");
@@ -258,6 +258,41 @@ export default class Serial extends View {
     cx.notify();
   }
 
+  // Starting records to the log folder; stopping asks where to keep the file (a native
+  // Save panel), moves it there, and offers to delete it when the panel is cancelled.
+  async toggleRecord(cx) {
+    const path = this.state?.record;
+    if (!path) {
+      await this.command("record", { on: true, folder: this.prefs.folder });
+      return;
+    }
+    await this.command("record", { on: false });
+    const name = path.split("/").pop();
+    const folder = path.slice(0, path.length - name.length - 1);
+    const script = [
+      "on run argv",
+      "  set f to POSIX file (item 2 of argv) as alias",
+      '  tell application (path to frontmost application as text) to set p to choose file name with prompt "Save the serial recording" default name (item 1 of argv) default location f',
+      "  return POSIX path of p",
+      "end run",
+    ].join("\n");
+    const r = await exec("osascript", ["-e", script, name, folder], { timeout: 600000 }).catch(() => null);
+    const dest = r?.code === 0 ? r.stdout.trim() : "";
+    if (dest && dest !== path) {
+      const mv = await exec("mv", ["-f", path, dest]).catch(() => null);
+      this.notice = mv?.code === 0
+        ? { text: `Saved to ${dest.replace(home(), "~")}`, path: dest }
+        : { text: `Couldn't move it; it's still in ${folder.replace(home(), "~")}`, path, error: true };
+    } else if (dest) {
+      this.notice = { text: `Saved to ${dest.replace(home(), "~")}`, path: dest };
+    } else {
+      this.notice = { text: `Not moved: kept in ${folder.replace(home(), "~")}`, path, offerDelete: true };
+    }
+    const shown = this.notice;
+    cx.timer.after(15000, (cx) => { if (this.notice === shown) { this.notice = null; cx.notify(); } });
+    cx.notify();
+  }
+
   togglePause(cx) {
     this.paused = !this.paused;
     this.frozen = this.paused ? this.lines : null;
@@ -379,7 +414,7 @@ export default class Serial extends View {
       .child(div().flex_1())
       .child(chip("t-rec", recording ? `● Recording · ${bytes(st.record_bytes ?? 0)}` : "● Record", recording, (_e, cx) => {
         if (!this.dir || !st?.running) return;
-        this.command("record", { on: !recording, folder: p.folder }); cx.notify();
+        this.toggleRecord(cx);
       }, recording ? `Saving to ${st.record}\nKeeps going if you close this tab. Click to stop.` : `Off: nothing is saved to disk. Click to save everything received to a log file in ${p.folder}`, { color: t.ansi1, w: 230 }))
       .child(chip("t-folder", "Logs", false, () => exec("sh", ["-c", 'mkdir -p "$1" && open "$1"', "sh", p.folder.replace(/^~/, home())]).catch(() => {}), "Open the log folder"));
 
@@ -424,6 +459,19 @@ export default class Serial extends View {
         h_flex().gap(6).flex_wrap().children(this.orphans.map((o) => chip(`attach-${o.id}`, `Open ${shortPort(o.state.settings?.port)}`, false, (_e, cx) => this.attach(o.id, cx)))),
       ])
       : null;
+    const n = this.notice;
+    const noticeToast = n
+      ? toast("notice", n.error ? t.ansi1 : t.done, [
+        div().child(n.text),
+        h_flex().gap(6)
+          .child(chip("notice-show", "Show in Finder", false, () => exec("open", ["-R", n.path]).catch(() => {})))
+          .when(Boolean(n.offerDelete), (el) => el.child(chip("notice-delete", "Delete", false, (_e, cx) => {
+            exec("rm", ["-f", n.path]).catch(() => {});
+            this.notice = { text: "Recording deleted" }; cx.notify();
+          }, "Delete this recording to free space", { color: t.ansi1 })))
+          .child(chip("notice-close", "Close", false, (_e, cx) => { this.notice = null; cx.notify(); })),
+      ])
+      : null;
     const waiting = this.lines.length && this.frozen ? Math.max(0, (this.lines[this.lines.length - 1]?.n ?? 0) - (this.frozen[this.frozen.length - 1]?.n ?? 0)) : 0;
     const pausedToast = this.paused
       ? h_flex().id("paused").absolute().bottom(10).right(16).h(26).px(10).gap(8).items_center().rounded(8)
@@ -440,6 +488,7 @@ export default class Serial extends View {
       .child(div().relative().flex_1().min_h(0).flex().flex_col()
         .child(log ?? empty)
         .when(Boolean(orphanToast), (el) => el.child(orphanToast))
+        .when(Boolean(noticeToast) && !orphanToast, (el) => el.child(noticeToast))
         .when(Boolean(pausedToast), (el) => el.child(pausedToast)))
       .child(sendBar);
   }

@@ -211,8 +211,10 @@ the system Python: `/usr/bin/python3 -m pip install --user pyserial`.
   and **Hex** to send raw bytes (`01 03 00 00 00 0A`).
 - **Record** is off by default: nothing goes to disk until you press it. It saves
   every line with its date and time to `~/Documents/Herdr Serial Logs/<port>_<date>.log`
-  and shows the file size. A recording keeps going if you close the tab or the
-  window; opening Serial again offers to reopen that session.
+  and shows the file size. Stopping asks where to keep it (the macOS Save panel) and
+  moves it there; cancel keeps it in the log folder, with **Delete** to free the
+  space. A recording keeps going if you close the tab or the window; opening Serial
+  again offers to reopen that session.
 - **Commands** for `keys.json` or `herdr-app do`: `workbench-serial.connect`,
   `.disconnect`, `.toggle`, `.record`, `.clear`, `.pause`, `.reset`.
 
