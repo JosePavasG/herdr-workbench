@@ -1,15 +1,18 @@
 // Drawings: follows a technical-drawings run live (the skill at
 // github.com/JosePavasG/technical-drawings). The skill keeps <work>/drawings/progress.json
 // up to date: stage, message, progress, the rendered sheet previews and the review notes.
-// This panel finds that file in the folder of a terminal on this computer (the focused
-// one first, else the most recently updated), shows the sheets as they render
+// This panel follows the latest run on this computer: the skill lists every folder it
+// reports in (~/.cache/technical-drawings/runs.json), and the folders of open terminals
+// are checked too. It shows the sheets as they render
 // (workbench-tabs opens the panel when a new run starts). Keys: Left/Right change sheet, Enter opens it in Preview.
 
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { panes, theme, layout, readTextFile, exec, appHome, checking } from "herdr";
+import { panes, theme, layout, readTextFile, exec, appHome, home, checking } from "herdr";
 
 const POLL_MS = 1500;
+// Kept by the skill (tdraw/progress.py), relative to home.
+const REGISTRY = ".cache/technical-drawings/runs.json";
 // Herdr shows images only from its own folder: previews are copied here.
 const CACHE = "data/workbench-drawings";
 // After a click on a sheet, new renders don't move the selection for this long.
@@ -38,11 +41,16 @@ function ago(seconds) {
 }
 
 const base = (path) => path.split(/[\\/]/).pop();
+// The work folder's name: the parent of an output folder such as drawings/ or draft/.
+const workName = (dir) => {
+  const parts = dir.split(/[\\/]/).filter(Boolean);
+  return /^(drawings|draft|out|output|pdf)$/i.test(parts[parts.length - 1] ?? "") ? parts[parts.length - 2] ?? "" : parts.pop() ?? "";
+};
 
 export default class Drawings extends View {
   init(_props, cx) {
     this.data = null;
-    this.folder = null; // the work folder (parent of drawings/)
+    this.folder = null; // the folder with progress.json (usually <work>/drawings)
     this.lang = null;
     this.page = 1;
     this.picked = 0; // when a sheet was last chosen by hand
@@ -56,11 +64,13 @@ export default class Drawings extends View {
     cx.timer.every(POLL_MS, (cx) => this.poll(cx));
   }
 
-  // Local terminal folders, the focused one first.
-  candidates() {
-    const list = panes().filter((p) => p.terminal && !p.terminal.includes("/") && p.cwd);
-    list.sort((a, b) => Number(b.focused) - Number(a.focused));
-    return [...new Set(list.map((p) => p.cwd))].slice(0, 8);
+  // Folders that may hold a progress.json: the skill's recent runs, then the
+  // drawings/ folder of each terminal on this computer.
+  async candidates() {
+    let runs = [];
+    try { runs = JSON.parse(await readTextFile(`${home()}/${REGISTRY}`) ?? "{}").runs ?? []; } catch {}
+    const local = panes().filter((p) => p.terminal && !p.terminal.includes("/") && p.cwd).map((p) => `${p.cwd}/drawings`);
+    return [...new Set([...runs.map((r) => r.dir), ...local])].slice(0, 16);
   }
 
   poll(cx) {
@@ -71,14 +81,11 @@ export default class Drawings extends View {
     cx.spawn(async (cx) => {
       try {
         let best = null;
-        const folders = this.candidates();
-        for (const folder of folders) {
+        // The run updated most recently is what Claude is doing now.
+        for (const folder of await this.candidates()) {
           let data = null;
-          try { data = JSON.parse(await readTextFile(`${folder}/drawings/progress.json`) ?? "null"); } catch {}
-          if (!data?.updated) continue;
-          // The focused folder wins when it has a run; else the latest run anywhere.
-          if (!best || (folder === folders[0] && best.folder !== folders[0]) || (best.folder !== folders[0] && data.updated > best.data.updated)) best = { folder, data };
-          if (folder === folders[0]) break;
+          try { data = JSON.parse(await readTextFile(`${folder}/progress.json`) ?? "null"); } catch {}
+          if (data?.updated && (!best || data.updated > best.data.updated)) best = { folder, data };
         }
         if (best) await this.take(best.folder, best.data);
       } catch {}
@@ -154,7 +161,7 @@ export default class Drawings extends View {
     if (!d) {
       return shell.child(header([])).child(v_flex().px(12).py(8).gap(6).text_color(t.muted)
         .child(div().child("No drawing run yet."))
-        .child(div().text_size(11.5).text_color(t.dim).child("Run the technical-drawings skill in a folder; this panel follows drawings/progress.json there as the sheets render and get reviewed.")));
+        .child(div().text_size(11.5).text_color(t.dim).child("Run the technical-drawings skill; this panel follows its latest run as the sheets render and get reviewed.")));
     }
 
     const [stageLabel, stageColor] = STAGES[d.stage] ?? [d.stage ?? "", "dim"];
@@ -183,7 +190,7 @@ export default class Drawings extends View {
       ]))
       .child(v_flex().px(12).gap(4).flex_none()
         .child(h_flex().gap(6).items_center()
-          .child(div().flex_1().min_w(0).truncate().font_medium().child(d.project || base(this.folder ?? "")))
+          .child(div().flex_1().min_w(0).truncate().font_medium().child(d.project || workName(this.folder ?? "")))
           .children(langs.length > 1 ? langs.map((l) => div().id(`lang-${l}`).px(6).h(18).rounded(5).flex().items_center().text_size(10.5).cursor_pointer()
             .bg(l === this.lang ? t.selected : t.chrome).text_color(l === this.lang ? t.foreground : t.dim)
             .on_click((_e, cx) => { this.lang = l; this.picked = Date.now(); cx.notify(); }).child(l.toUpperCase())) : []))
@@ -218,7 +225,7 @@ export default class Drawings extends View {
             .child(div().flex_1().min_w(0).text_size(11.5).text_color(n.status === "issue" ? t.foreground : t.muted).child(n.note || n.status))))))
         .child(h_flex().gap(6).flex_wrap().flex_none()
           .when(Boolean(pdf), (el) => el.child(button("open-pdf", "Open PDF", pdf ? base(pdf) : "", () => exec("open", [pdf]).catch(() => {}))))
-          .when(Boolean(this.folder), (el) => el.child(button("open-folder", "Folder", `${this.folder}/drawings`, () => exec("open", [`${this.folder}/drawings`]).catch(() => {})))))
+          .when(Boolean(this.folder), (el) => el.child(button("open-folder", "Folder", this.folder, () => exec("open", [this.folder]).catch(() => {})))))
         .when((d.log ?? []).length > 0, (el) => el.child(v_flex().gap(2).flex_none()
           .child(div().pt(4).text_size(11).font_medium().text_color(t.dim).child("Activity"))
           .children((d.log ?? []).slice(-8).reverse().map((l, i) => h_flex().id(`log-${i}`).gap(6)

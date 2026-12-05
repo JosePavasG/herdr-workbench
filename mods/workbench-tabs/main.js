@@ -1,6 +1,6 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex, ScrollHandle } from "gpui-base";
-import { appHome, nextCommand, spaces, panes, agents, run, openOverlay, theme, window, shared, layout, settings, focused, hc, readTextFile, checking } from "herdr";
+import { appHome, nextCommand, spaces, panes, agents, run, openOverlay, theme, window, shared, layout, settings, focused, hc, readTextFile, checking, home } from "herdr";
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -66,18 +66,20 @@ export default class Tabs extends View {
     if (!checking()) cx.timer.every(DRAWINGS_POLL_MS, cx => this.watchDrawings(cx));
   }
 
-  // Opens the Drawings panel when a technical-drawings run starts in the folder of a
-  // terminal on this computer (it writes <folder>/drawings/progress.json), once per run.
+  // Opens the Drawings panel when a technical-drawings run starts on this computer,
+  // once per run. The skill lists the folders it reports in; terminals' drawings/
+  // folders are checked too.
   watchDrawings(cx) {
     if (this.drawingsBusy) return;
-    const list = panes().filter(p => p.terminal && !p.terminal.includes("/") && p.cwd);
-    list.sort((a, b) => Number(b.focused) - Number(a.focused));
-    const folders = [...new Set(list.map(p => p.cwd))].slice(0, 6);
     this.drawingsBusy = true;
     cx.spawn(async () => {
+      let runs = [];
+      try { runs = JSON.parse(await readTextFile(`${home()}/.cache/technical-drawings/runs.json`) ?? "{}").runs ?? []; } catch {}
+      const local = panes().filter(p => p.terminal && !p.terminal.includes("/") && p.cwd).map(p => `${p.cwd}/drawings`);
+      const folders = [...new Set([...runs.map(r => r.dir), ...local])].slice(0, 12);
       for (const folder of folders) {
         try {
-          const data = JSON.parse(await readTextFile(`${folder}/drawings/progress.json`) ?? "null");
+          const data = JSON.parse(await readTextFile(`${folder}/progress.json`) ?? "null");
           const key = `${folder}|${data?.run}`;
           if (!data?.run || this.drawingRuns.has(key)) continue;
           this.drawingRuns.add(key);

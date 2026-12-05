@@ -207,9 +207,9 @@ Herdr or forces dark or light; **Record log** saves the raw bytes to a `.log` fi
 
 A panel beside the chat for the
 [technical-drawings](https://github.com/JosePavasG/technical-drawings) skill. The skill
-keeps `drawings/progress.json` up to date in the folder where Claude runs; the panel
-reads it from the focused terminal's folder on this computer (else the latest run in
-any open terminal's folder).
+keeps a `progress.json` beside the PDFs it builds and lists those folders in
+`~/.cache/technical-drawings/runs.json`; the panel shows the latest run on this
+computer, wherever Claude writes it.
 
 - **Opens by itself** when a new run starts, and stays under **Drawings** beside
   **Files** and **Changes**.
