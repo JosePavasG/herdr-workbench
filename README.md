@@ -10,6 +10,9 @@ computer from one window.
   and filters by AI account and computer.
 - **Usage**: what is left of your Claude and Antigravity plans, per window.
 - **Tabs** that follow each agent's chat name, and a serial console.
+- **Files** (`workbench-files`): Herdr's file tree for the focused terminal's folder,
+  hiding system and version-control clutter like VS Code (`.git`, `.DS_Store`,
+  `Thumbs.db`, `.localized`…).
 - **Drawings**: a panel that follows a
   [technical-drawings](https://github.com/JosePavasG/technical-drawings) run live.
 - **Go to** (`workbench-picker`): a quick switcher with the same logos, chat names and
@@ -288,7 +291,7 @@ them. To restore a replaced file, copy it back from the printed backup folder.
 
 ## Credits and license
 
-The sidebar, tab bar, menu and layout derive from Herdr's shipped mods and `main`
+The sidebar, tab bar, menu, file tree and layout derive from Herdr's shipped mods and `main`
 layout. The pixel SVGs are original. Visual inspiration came from
 [Pixelherd](https://github.com/jzetterman/herdr-pixelherd),
 [Herdr Critters](https://github.com/izerozlu/herdr-critters) and

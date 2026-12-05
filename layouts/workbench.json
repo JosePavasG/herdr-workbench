@@ -144,7 +144,7 @@
                       "id": "files",
                       "type": "block",
                       "content": {
-                        "mod": "files"
+                        "mod": "workbench-files"
                       }
                     },
                     {
