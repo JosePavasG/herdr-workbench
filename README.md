@@ -6,10 +6,12 @@ computer from one window.
 
 - **Spaces** with one-click launchers (Terminal, Claude, Antigravity) and pixel
   mascots that show each space's live agent status.
-- **Sessions**: every agent chat, live or closed. A closed Claude or Antigravity chat
-  stays in the list and reopens where it was with one click.
+- **Sessions**: every running agent chat on every computer, with rename, pin, search
+  and filters by AI account and computer.
 - **Usage**: what is left of your Claude and Antigravity plans, per window.
 - **Tabs** that follow each agent's chat name, and a serial console.
+- **Drawings**: a panel that follows a
+  [technical-drawings](https://github.com/JosePavasG/technical-drawings) run live.
 - **Go to** (`workbench-picker`): a quick switcher with the same logos, chat names and
   computers as the sidebar.
 - The `workbench` layout (built-in `graphite` in dark mode, `workbench-light` in light mode), plus an optional neutral `workbench-dark` theme.
@@ -200,6 +202,27 @@ opens the port in a native Herdr terminal with ANSI colors; **Ctrl+]** or **Ctrl
 Ctrl+Q** (or the tab bar's **Disconnect**) returns to the settings. **Theme** follows
 Herdr or forces dark or light; **Record log** saves the raw bytes to a `.log` file under
 `~/Documents/Herdr Serial Logs`. Ports are opened on the computer running Herdr.
+
+## Drawings
+
+A panel beside the chat for the
+[technical-drawings](https://github.com/JosePavasG/technical-drawings) skill. The skill
+keeps `drawings/progress.json` up to date in the folder where Claude runs; the panel
+reads it from the focused terminal's folder on this computer (else the latest run in
+any open terminal's folder).
+
+- **Opens by itself** when a new run starts, and stays under **Drawings** beside
+  **Files** and **Changes**.
+- **Stage and progress:** Drafting, Refining, Reviewing, Done or Error, the current
+  step and a progress bar.
+- **Sheets:** a thumbnail per sheet and the selected one at the panel's width. It
+  follows the newest render unless you just picked a sheet. **EN / ES** switches language.
+  **Left / Right** change sheet; a click or **Enter** opens it in the default viewer.
+- **Review:** Claude's notes for each sheet (ok, issue, fixed), with a mark on the thumbnail.
+- **Open PDF** and **Folder**, plus the recent activity.
+
+Previews are copied to `~/.config/herdr-app/data/workbench-drawings`, because Herdr only
+shows images from its own folder.
 
 ## Use parts in your own layout
 
