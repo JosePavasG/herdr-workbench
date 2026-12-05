@@ -131,7 +131,8 @@ export default class Serial extends View {
     const found = [];
     for (const row of (r?.stdout ?? "").split("\n").filter(Boolean)) {
       const [id, alive] = row.split("\t");
-      if (id === this.session || Date.now() / 1000 - Number(alive) < 12) continue;
+      // Another tab's session is skipped while that tab is alive; this tab's own last one isn't.
+      if (id === this.session || (id !== this.prefs.lastSession && Date.now() / 1000 - Number(alive) < 12)) continue;
       try {
         const st = JSON.parse(await readTextFile(`${this.base}/${id}/state.json`) ?? "null");
         if (st?.running && Date.now() / 1000 - st.updated < 10) found.push({ id, state: st });
