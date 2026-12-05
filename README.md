@@ -193,7 +193,7 @@ reads the active account live and shows the last reading for the others.
 ## Serial
 
 Click **Serial** beside **Files**, or **+ → Serial Terminal**: a serial monitor for
-electronics in its own tab (`workbench-serial`), in Herdr's colors. It needs PySerial for
+electronics in its own tab (`workbench-serial`), in Herdr's colors, with a Spanish interface. It needs PySerial for
 the system Python: `/usr/bin/python3 -m pip install --user pyserial`.
 
 - **Port, Baud, 8N1** open floating pickers. Ports show their chip and USB VID:PID and
@@ -206,8 +206,10 @@ the system Python: `/usr/bin/python3 -m pip install --user pyserial`.
 - **The log:** time of each line (ms), **Hex** view, **Pause** (data keeps arriving and
   recording), **Clear**, **Filter**, errors in red and warnings in amber. It keeps the
   last 1,500 lines.
-- **Copy:** drag over lines to select them (double-click picks one, Shift+click extends),
-  then ⌘C or **Copy**. A plain click selects nothing and keeps auto-scroll.
+- **Autoscroll:** on by default; turn it off (like the Arduino IDE's box) to keep the view
+  still while lines keep arriving.
+- **Copy:** drag over lines to select them (dragging past the edge scrolls; double-click
+  picks one, Shift+click extends), then ⌘C or **Copy**. A plain click selects nothing and keeps auto-scroll.
   Lines are copied as shown, with the time and hex when those are on; Esc clears.
 - **Status bar:** under the log, a fixed strip for Live/Paused/Scrolled up, the selection
   and notices (recording saved, sessions without a tab, a missing line ending), so

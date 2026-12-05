@@ -128,7 +128,7 @@ class Session:
                 self.record_file.write(f"{stamp} {mark} {text}\n")
                 self.record_file.flush()
             except OSError as e:
-                self.error = f"Recording stopped: {e}"
+                self.error = f"Grabación detenida: {e}"
                 self.stop_record()
 
     def state(self) -> dict:
@@ -196,12 +196,12 @@ class Session:
         try:
             self.open()
             s = self.settings
-            self.add("sys", f"Connected to {s['port']} at {s.get('baud', 115200)} baud" if first
-                     else f"Reconnected to {s['port']}")
+            self.add("sys", f"Conectado a {s['port']} a {s.get('baud', 115200)} baudios" if first
+                     else f"Reconectado a {s['port']}")
         except Exception as e:  # noqa: BLE001
             msg = str(e).split(": ", 1)[-1] if "could not open port" in str(e) else str(e)
             if first:
-                self.add("sys", f"Can't open {self.settings.get('port')}: {msg}. Retrying…")
+                self.add("sys", f"No se pudo abrir {self.settings.get('port')}: {msg}. Reintentando…")
             self.error = msg
             self.next_try = time.time() + RETRY_S
         self.dirty = True
@@ -209,7 +209,7 @@ class Session:
     def lost(self, e: Exception) -> None:
         self.end_partial()
         self.close()
-        self.add("sys", f"Port lost ({e}). Waiting for it to come back…")
+        self.add("sys", f"Se perdió el puerto ({e}). Esperando a que vuelva…")
         self.error = str(e)
         self.next_try = time.time() + RETRY_S
 
@@ -263,9 +263,9 @@ class Session:
             self.record_folder = folder
             self.record_file.write(f"# Herdr serial log · {self.settings.get('port')} · "
                                    f"{self.settings.get('baud')} baud · started {datetime.now():%Y-%m-%d %H:%M:%S}\n")
-            self.add("sys", f"Recording to {path}")
+            self.add("sys", f"Grabando en {path}")
         except OSError as e:
-            self.error = f"Can't record: {e}"
+            self.error = f"No se pudo grabar: {e}"
             self.record_file = None
             self.record_path = None
 
@@ -278,14 +278,14 @@ class Session:
                 pass
             self.record_file = None
             self.record_path = None
-            self.add("sys", f"Recording saved: {path}")
+            self.add("sys", f"Grabación guardada: {path}")
 
     # ---- commands -------------------------------------------------------
     def handle(self, cmd: dict) -> None:
         op = cmd.get("op")
         if op == "connect":
             if serial is None:
-                self.error = "pyserial isn't installed for this Python"
+                self.error = "pyserial no está instalado para este Python"
                 return
             self.close()
             self.settings = {k: cmd[k] for k in ("port", "baud", "bytesize", "parity", "stopbits", "flow") if k in cmd}
@@ -297,7 +297,7 @@ class Session:
             self.want = False
             self.end_partial()
             if self.port is not None:
-                self.add("sys", "Disconnected")
+                self.add("sys", "Desconectado")
             self.close()
             self.error = ""
         elif op == "send":
@@ -320,7 +320,7 @@ class Session:
                     time.sleep(0.12)
                     self.port.rts = False
                     self.port.dtr = self.dtr
-                    self.add("sys", "Reset pulse sent (RTS)")
+                    self.add("sys", "Pulso de reset enviado (RTS)")
                 except Exception as e:  # noqa: BLE001
                     self.error = str(e)
         elif op == "record":
@@ -397,7 +397,7 @@ class Session:
                 last_check = now
                 self.dirty = True  # keeps state.json's "updated" fresh: the tab sees we're alive
                 if self.abandoned():
-                    self.add("sys", "Tab closed: session ended")
+                    self.add("sys", "Pestaña cerrada: sesión terminada")
                     break
             if not busy:
                 time.sleep(0.01 if self.port is not None else 0.05)

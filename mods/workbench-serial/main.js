@@ -24,6 +24,8 @@ const OPTIONS = {
   flow: ["None", "RTS/CTS", "XON/XOFF"],
 };
 const ENDINGS = ["LF", "CR", "CRLF", "None"];
+// Spanish labels for option values; the values themselves are what the bridge expects.
+const LABELS = { None: "Ninguno", Even: "Par", Odd: "Impar", Mark: "Marca", Space: "Espacio" };
 const LOG_FOLDER = "~/Documents/Herdr Serial Logs";
 const HISTORY_MAX = 50;
 const ROW_H = 19;
@@ -53,7 +55,7 @@ export default class Serial extends View {
     try { saved = JSON.parse(localStorage.getItem("prefs") ?? "{}") ?? {}; } catch {}
     this.prefs = {
       port: null, baud: 115200, bytesize: 8, parity: "None", stopbits: 1, flow: "None",
-      ending: "LF", timestamps: true, hex: false, sendHex: false, folder: LOG_FOLDER, history: [],
+      ending: "LF", autoscroll: true, timestamps: true, hex: false, sendHex: false, folder: LOG_FOLDER, history: [],
       ...saved,
     };
     this.ports = [];
@@ -62,6 +64,8 @@ export default class Serial extends View {
     this.lines = [];
     this.sel = null;       // selected range of line numbers {a, b}
     this.anchor = null;    // line pressed, until the button is released
+    this.dragY = null;     // pointer height in the log while dragging a selection
+    this.dragH = 0;
     this.copied = false;
     this.picker = null; // "port" | "baud" | "advanced"
     this.paused = false;
@@ -74,13 +78,13 @@ export default class Serial extends View {
     this.scroll = VirtualListScrollHandle.new();
     this.follow = true; // keep the newest line on screen until the user scrolls up
 
-    this.input = InputState.new({ placeholder: "Send to the device…  (Enter)" });
+    this.input = InputState.new({ placeholder: "Enviar al dispositivo…  (Enter)" });
     this.input.on("submit", (_e, cx) => this.send(cx));
     this.input.on("change", (_e, cx) => { this.draft = this.input.value(); cx.notify(); });
     this.draft = "";
-    this.search = InputState.new({ placeholder: "Filter" });
+    this.search = InputState.new({ placeholder: "Filtrar" });
     this.search.on("change", (_e, cx) => { this.filter = this.search.value().trim().toLowerCase(); cx.notify(); });
-    this.baudInput = InputState.new({ placeholder: "Custom baud" });
+    this.baudInput = InputState.new({ placeholder: "Otro valor" });
     this.baudInput.on("submit", (_e, cx) => {
       const v = parseInt(this.baudInput.value(), 10);
       if (v > 0) { this.setPref("baud", v); this.picker = null; cx.notify(); }
@@ -92,6 +96,7 @@ export default class Serial extends View {
     cx.timer.every(2000, (cx) => { if (!this.state?.connected) this.refreshPorts(cx); });
     cx.timer.every(ALIVE_MS, () => { if (this.dir) exec("touch", [`${this.dir}/alive`]).catch(() => {}); });
     cx.timer.every(500, (cx) => { this.read(cx); });
+    cx.timer.every(60, (cx) => this.dragScroll(cx));
     this.start(cx);
   }
 
@@ -121,6 +126,7 @@ export default class Serial extends View {
         else if (c === "record" && this.state?.running) await this.toggleRecord(cx);
         else if (c === "clear") { await this.command("clear"); this.lines = []; }
         else if (c === "pause") this.togglePause(cx);
+        else if (c === "autoscroll") this.toggleAutoscroll(cx);
         else if (c === "reset") await this.command("reset");
         cx.notify();
       }
@@ -203,7 +209,7 @@ export default class Serial extends View {
       if (tail && tail.seq !== this.tailSeq) {
         this.tailSeq = tail.seq;
         this.lines = tail.lines ?? [];
-        if (this.follow && !this.paused) this.scroll.scroll_to_bottom();
+        if (this.prefs.autoscroll && this.follow && !this.paused) this.scroll.scroll_to_bottom();
       }
     } catch {}
     this.reading = false;
@@ -287,7 +293,7 @@ export default class Serial extends View {
     const script = [
       "on run argv",
       "  set f to POSIX file (item 2 of argv) as alias",
-      '  tell application (path to frontmost application as text) to set p to choose file name with prompt "Save the serial recording" default name (item 1 of argv) default location f',
+      '  tell application (path to frontmost application as text) to set p to choose file name with prompt "Guardar la grabación serial" default name (item 1 of argv) default location f',
       "  return POSIX path of p",
       "end run",
     ].join("\n");
@@ -296,12 +302,12 @@ export default class Serial extends View {
     if (dest && dest !== path) {
       const mv = await exec("mv", ["-f", path, dest]).catch(() => null);
       this.notice = mv?.code === 0
-        ? { text: `Saved to ${dest.replace(home(), "~")}`, path: dest }
-        : { text: `Couldn't move it; it's still in ${folder.replace(home(), "~")}`, path, error: true };
+        ? { text: `Guardado en ${dest.replace(home(), "~")}`, path: dest }
+        : { text: `No se pudo mover; sigue en ${folder.replace(home(), "~")}`, path, error: true };
     } else if (dest) {
-      this.notice = { text: `Saved to ${dest.replace(home(), "~")}`, path: dest };
+      this.notice = { text: `Guardado en ${dest.replace(home(), "~")}`, path: dest };
     } else {
-      this.notice = { text: `Not moved: kept in ${folder.replace(home(), "~")}`, path, offerDelete: true };
+      this.notice = { text: `Sin mover: quedó en ${folder.replace(home(), "~")}`, path, offerDelete: true };
     }
     const shown = this.notice;
     cx.timer.after(15000, (cx) => { if (this.notice === shown) { this.notice = null; cx.notify(); } });
@@ -333,11 +339,29 @@ export default class Serial extends View {
   }
 
   selectMove(e, cx) {
-    if (this.anchor === null || e.pressed_button !== "left") return;
+    if (this.anchor === null) return;
+    if (e.pressed_button !== "left") { this.anchor = null; this.dragY = null; return; }  // released outside the window
+    this.dragY = e.local_position?.y ?? null;
+    this.dragH = e.bounds?.height ?? 0;
     const n = this.rowAt(e);
     if (n === null) return;
     if (!this.sel && n !== this.anchor) this.select({ a: this.anchor, b: n }, cx);
     else if (this.sel && n !== this.sel.b) { this.sel = { a: this.sel.a, b: n }; cx.notify(); }
+  }
+
+  // While a selection is dragged to the log's top or bottom edge (or past it), scroll and
+  // keep extending it, faster the further the pointer goes.
+  dragScroll(cx) {
+    if (this.anchor === null || !this.sel || this.dragY === null || !this.dragH) return;
+    const lines = this.shown(), edge = ROW_H;
+    const over = this.dragY < edge ? this.dragY - edge : this.dragY > this.dragH - edge ? this.dragY - (this.dragH - edge) : 0;
+    if (!over || !lines.length) return;
+    const step = Math.sign(over) * (1 + Math.floor(Math.abs(over) / 30));
+    const top = Math.floor(this.scroll.offset().y / ROW_H), rows = Math.floor(this.dragH / ROW_H);
+    const target = Math.max(0, Math.min(lines.length - 1, (step > 0 ? top + rows - 1 : top) + step));
+    this.scroll.scroll_to_item(target);
+    this.sel = { a: this.sel.a, b: lines[target].n };
+    cx.notify();
   }
 
   select(range, cx) {
@@ -385,7 +409,7 @@ export default class Serial extends View {
     if (dy < 0 && !this.follow) {
       cx.timer.after(60, (cx) => {
         const off = this.scroll.offset().y, view = this.scroll.viewport_size().height, size = this.scroll.content_size().height;
-        if (off + view >= size - ROW_H) { this.follow = true; cx.notify(); }
+        if (this.prefs.autoscroll && off + view >= size - ROW_H) { this.follow = true; cx.notify(); }
       });
     }
   }
@@ -394,6 +418,13 @@ export default class Serial extends View {
     this.follow = true;
     this.scroll.scroll_to_bottom();
     cx.notify();
+  }
+
+  // Like the Arduino IDE's Autoscroll box: off, new lines arrive without moving the view.
+  toggleAutoscroll(cx) {
+    this.setPref("autoscroll", !this.prefs.autoscroll);
+    if (this.prefs.autoscroll) this.jumpToLatest(cx);
+    else { this.follow = false; cx.notify(); }
   }
 
   togglePause(cx) {
@@ -434,7 +465,7 @@ export default class Serial extends View {
         .border_1().border_color(open ? t.accent : t.border).bg(t.background).cursor_pointer()
         .hover((s) => s.border_color(t.accent))
         .when(Boolean(label), (el) => el.child(div().text_size(10.5).text_color(t.dim).child(label)))
-        .child(div().flex_1().min_w(0).text_size(12).font_medium().text_color(value ? t.foreground : t.dim).truncate().child(value || "Choose"))
+        .child(div().flex_1().min_w(0).text_size(12).font_medium().text_color(value ? t.foreground : t.dim).truncate().child(value || "Elegir"))
         .child(div().text_size(9).text_color(t.dim).child(open ? "▲" : "▼"));
       return Popover.new(id).anchor("top_left").trigger(trigger).open(open)
         .on_open_change((o, cx) => { this.picker = o ? picker : this.picker === picker ? null : this.picker; cx.notify(); })
@@ -443,12 +474,12 @@ export default class Serial extends View {
     const segmented = (id, values, value, set) => h_flex().id(id).gap(2).p(2).rounded(7).bg(t.chrome).border_1().border_color(t.border)
       .children(values.map((v, i) => div().id(`${id}-${i}`).px(8).h(22).rounded(5).flex().items_center().text_size(11).cursor_pointer()
         .bg(v === value ? t.selected : t.chrome).text_color(v === value ? t.foreground : t.dim)
-        .on_click((_e, cx) => { set(v); cx.notify(); }).child(String(v))));
+        .on_click((_e, cx) => { set(v); cx.notify(); }).child(LABELS[v] ?? String(v))));
 
     // Status: connected · time · counters, or reconnecting, or the error.
     const status = connected
-      ? `Connected ${since(st.connected_at)} · RX ${bytes(st.rx)} · TX ${bytes(st.tx)}`
-      : trying ? `Waiting for ${shortPort(st.settings?.port)}…` : st?.error ? st.error : "Disconnected";
+      ? `Conectado hace ${since(st.connected_at)} · RX ${bytes(st.rx)} · TX ${bytes(st.tx)}`
+      : trying ? `Esperando ${shortPort(st.settings?.port)}…` : st?.error ? st.error : "Desconectado";
     const statusColor = connected ? t.done : trying ? t.blocked : st?.error ? t.ansi1 : t.dim;
 
     // The floating card each field opens.
@@ -458,44 +489,44 @@ export default class Serial extends View {
     if (kind === "port") {
       return card(560)
         .child(h_flex().gap(8).items_center()
-          .child(div().text_size(11).text_color(t.dim).child(this.ports.length ? "Ports on this computer (refreshes when you plug a device)" : "No serial ports found. Plug a device; the list refreshes by itself."))
+          .child(div().text_size(11).text_color(t.dim).child(this.ports.length ? "Puertos en este equipo (se actualiza al conectar un dispositivo)" : "No hay puertos seriales. Conecta un dispositivo; la lista se actualiza sola."))
           .child(div().flex_1())
-          .child(chip("rescan", "Rescan", false, (_e, cx) => this.refreshPorts(cx))))
+          .child(chip("rescan", "Buscar", false, (_e, cx) => this.refreshPorts(cx))))
         .children(this.ports.map((x, i) => h_flex().id(`port-${i}`).h(34).px(10).gap(10).items_center().rounded(7).cursor_pointer()
           .bg(x.device === p.port ? t.selected : t.raised).hover((s) => s.bg(t.selected))
           .on_click((_e, cx) => { this.setPref("port", x.device); this.picker = null; cx.notify(); })
           .child(div().w(190).flex_none().truncate().font_family(mono).text_size(12).text_color(t.foreground).child(shortPort(x.device)))
-          .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.muted).child([x.description, x.manufacturer].filter(Boolean).join(" · ") || "Serial port"))
+          .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.muted).child([x.description, x.manufacturer].filter(Boolean).join(" · ") || "Puerto serial"))
           .when(Boolean(x.vid), (el) => el.child(div().text_size(10.5).font_family(mono).text_color(t.dim).child(`${x.vid}:${x.pid}`)))));
     } else if (kind === "baud") {
       return card(520)
         .child(h_flex().gap(4).flex_wrap()
           .children(BAUDS.map((b) => chip(`baud-${b}`, String(b), b === p.baud, (_e, cx) => { this.setPref("baud", b); this.picker = null; cx.notify(); }))))
         .child(h_flex().gap(6).items_center()
-          .child(div().text_size(11).text_color(t.dim).child("Other"))
+          .child(div().text_size(11).text_color(t.dim).child("Otro"))
           .child(Input.new(this.baudInput).w(140).h(26).px(8).rounded(6).border_1().border_color(t.border).bg(t.background).text_size(12).text_color(t.foreground)));
     } else if (kind === "advanced") {
       const row = (label, el) => h_flex().gap(8).items_center().child(div().w(70).text_size(11).text_color(t.dim).child(label)).child(el);
       return card(380)
-        .child(row("Data bits", segmented("bits", OPTIONS.bytesize, p.bytesize, (v) => this.setPref("bytesize", v))))
-        .child(row("Parity", segmented("parity", OPTIONS.parity, p.parity, (v) => this.setPref("parity", v))))
-        .child(row("Stop bits", segmented("stop", OPTIONS.stopbits, p.stopbits, (v) => this.setPref("stopbits", v))))
-        .child(row("Flow", segmented("flow", OPTIONS.flow, p.flow, (v) => this.setPref("flow", v))))
-        .child(div().text_size(10.5).text_color(t.dim).child(active ? "Changes apply on the next Connect." : "Most boards use 8N1 without flow control."));
+        .child(row("Bits datos", segmented("bits", OPTIONS.bytesize, p.bytesize, (v) => this.setPref("bytesize", v))))
+        .child(row("Paridad", segmented("parity", OPTIONS.parity, p.parity, (v) => this.setPref("parity", v))))
+        .child(row("Bits parada", segmented("stop", OPTIONS.stopbits, p.stopbits, (v) => this.setPref("stopbits", v))))
+        .child(row("Flujo", segmented("flow", OPTIONS.flow, p.flow, (v) => this.setPref("flow", v))))
+        .child(div().text_size(10.5).text_color(t.dim).child(active ? "Los cambios aplican al volver a conectar." : "La mayoría de placas usan 8N1 sin control de flujo."));
     }
       return div();
     };
 
     const toolbar = h_flex().px(12).py(8).gap(8).items_center().flex_none().border_b_1().border_color(t.border)
-      .child(field("pick-port", "Port", portInfo ? `${shortPort(p.port)}${portInfo.description ? " · " + portInfo.description : ""}` : shortPort(p.port), "port", 300))
-      .child(field("pick-baud", "Baud", String(p.baud), "baud", 130))
+      .child(field("pick-port", "Puerto", portInfo ? `${shortPort(p.port)}${portInfo.description ? " · " + portInfo.description : ""}` : shortPort(p.port), "port", 300))
+      .child(field("pick-baud", "Baudios", String(p.baud), "baud", 130))
       .child(field("pick-advanced", "", `${p.bytesize}${p.parity[0]}${p.stopbits}${p.flow !== "None" ? " · " + p.flow : ""}`, "advanced", 120))
       .child(h_flex().id("connect").w(104).h(30).justify_center().items_center().rounded(8).flex_none().cursor_pointer().text_size(12).font_semibold()
         .bg(active ? t.raised : t.accent).text_color(active ? t.foreground : t.background)
         .hover((s) => s.opacity(0.9))
-        .tooltip(active ? "Close the port" : "Open the port")
+        .tooltip(active ? "Cerrar el puerto" : "Abrir el puerto")
         .on_click((_e, cx) => { active ? this.disconnect(cx) : this.connect(cx); })
-        .child(active ? "Disconnect" : "Connect"))
+        .child(active ? "Desconectar" : "Conectar"))
       .child(div().flex_1().min_w(0))
       .child(h_flex().w(340).flex_none().gap(6).items_center().justify_end()
         .child(div().size(8).rounded(4).flex_none().bg(statusColor))
@@ -503,23 +534,24 @@ export default class Serial extends View {
 
     // Second row: view options, board signals and recording.
     const tools = h_flex().px(12).py(6).gap(6).items_center().flex_none().border_b_1().border_color(t.border)
-      .child(chip("t-time", "Time", p.timestamps, (_e, cx) => { this.setPref("timestamps", !p.timestamps); cx.notify(); }, "Show the time each line arrived"))
-      .child(chip("t-hex", "Hex", p.hex, (_e, cx) => { this.setPref("hex", !p.hex); cx.notify(); }, "Show the raw bytes"))
-      .child(chip("t-pause", this.paused ? "Paused" : "Pause", this.paused, (_e, cx) => this.togglePause(cx), "Freeze the view; data keeps arriving and recording", { color: t.blocked, w: 72 }))
-      .child(chip("t-clear", "Clear", false, (_e, cx) => { this.command("clear"); this.lines = []; this.sel = null; this.frozen = this.paused ? [] : null; cx.notify(); }, "Clear the view (not the recording)"))
+      .child(chip("t-time", "Hora", p.timestamps, (_e, cx) => { this.setPref("timestamps", !p.timestamps); cx.notify(); }, "Mostrar la hora en que llegó cada línea"))
+      .child(chip("t-hex", "Hex", p.hex, (_e, cx) => { this.setPref("hex", !p.hex); cx.notify(); }, "Mostrar los bytes crudos"))
+      .child(chip("t-pause", this.paused ? "Pausado" : "Pausar", this.paused, (_e, cx) => this.togglePause(cx), "Congela la vista; los datos siguen llegando y grabándose", { color: t.blocked, w: 72 }))
+      .child(chip("t-auto", "Autoscroll", p.autoscroll, (_e, cx) => this.toggleAutoscroll(cx), p.autoscroll ? "Activo: la vista sigue las líneas nuevas. Clic para dejarla quieta" : "Apagado: las líneas nuevas llegan sin mover la vista. Clic para seguirlas"))
+      .child(chip("t-clear", "Limpiar", false, (_e, cx) => { this.command("clear"); this.lines = []; this.sel = null; this.frozen = this.paused ? [] : null; cx.notify(); }, "Limpia la vista (no la grabación)"))
       .child(h_flex().h(26).w(170).px(8).gap(6).items_center().rounded(7).border_1().border_color(this.filter ? t.accent : t.border).bg(t.background)
         .child(div().text_size(11).text_color(t.dim).child("⌕"))
         .child(Input.new(this.search).flex_1().h_full().text_size(11.5).text_color(t.foreground)))
       .child(div().w(1).h(18).bg(t.border).mx(2))
-      .child(chip("t-dtr", "DTR", Boolean(st?.dtr), (_e, cx) => { this.command("signals", { dtr: !st?.dtr, rts: Boolean(st?.rts) }); cx.notify(); }, "Data Terminal Ready. On by default like the Arduino IDE: boards with native USB (Pico, Leonardo, ESP32-S3) only send while it's on"))
-      .child(chip("t-rts", "RTS", Boolean(st?.rts), (_e, cx) => { this.command("signals", { dtr: Boolean(st?.dtr), rts: !st?.rts }); cx.notify(); }, "Request To Send. On by default; with DTR off it holds an ESP32 in reset"))
-      .child(chip("t-reset", "Reset board", false, (_e, cx) => { this.command("reset"); cx.notify(); }, "Pulse RTS like the ESP32/Arduino auto-reset circuit"))
+      .child(chip("t-dtr", "DTR", Boolean(st?.dtr), (_e, cx) => { this.command("signals", { dtr: !st?.dtr, rts: Boolean(st?.rts) }); cx.notify(); }, "Data Terminal Ready. Activo por defecto como en el IDE de Arduino: las placas con USB nativo (Pico, Leonardo, ESP32-S3) solo envían si está activo"))
+      .child(chip("t-rts", "RTS", Boolean(st?.rts), (_e, cx) => { this.command("signals", { dtr: Boolean(st?.dtr), rts: !st?.rts }); cx.notify(); }, "Request To Send. Activo por defecto; con DTR apagado mantiene un ESP32 en reset"))
+      .child(chip("t-reset", "Reiniciar placa", false, (_e, cx) => { this.command("reset"); cx.notify(); }, "Pulso en RTS, como el circuito de auto-reset de ESP32/Arduino (no reinicia placas con USB nativo)"))
       .child(div().flex_1())
-      .child(chip("t-rec", recording ? `● Recording · ${bytes(st.record_bytes ?? 0)}` : "● Record", recording, (_e, cx) => {
+      .child(chip("t-rec", recording ? `● Grabando · ${bytes(st.record_bytes ?? 0)}` : "● Grabar", recording, (_e, cx) => {
         if (!this.dir || !st?.running) return;
         this.toggleRecord(cx);
-      }, recording ? `Saving to ${st.record}\nKeeps going if you close this tab. Click to stop.` : `Off: nothing is saved to disk. Click to save everything received to a log file in ${p.folder}`, { color: t.ansi1, w: 230 }))
-      .child(chip("t-folder", "Logs", false, () => exec("sh", ["-c", 'mkdir -p "$1" && open "$1"', "sh", p.folder.replace(/^~/, home())]).catch(() => {}), "Open the log folder"));
+      }, recording ? `Guardando en ${st.record}\nSigue aunque cierres esta pestaña. Clic para detener.` : `Apagado: no se guarda nada en disco. Clic para guardar todo lo recibido en un archivo en ${p.folder}`, { color: t.ansi1, w: 230 }))
+      .child(chip("t-folder", "Registros", false, () => exec("sh", ["-c", 'mkdir -p "$1" && open "$1"', "sh", p.folder.replace(/^~/, home())]).catch(() => {}), "Abrir la carpeta de registros"));
 
     // The log: one row per line, the newest at the bottom.
     const rowColor = (l) => l.k === "tx" ? t.accent : l.k === "sys" ? t.dim : ERROR_RE.test(l.s) ? t.ansi1 : WARN_RE.test(l.s) ? t.blocked : t.foreground;
@@ -528,8 +560,8 @@ export default class Serial extends View {
       ? div().id("serial-log-area").relative().flex_1().min_h(0).cursor_text()
         .on_scroll_wheel((e, cx) => this.wheel(e, cx))
         .on_mouse_down("left", (e, cx) => this.selectDown(e, cx))
-        .on_mouse_move((e, cx) => this.selectMove(e, cx))
-        .on_window_mouse_up("left", () => { this.anchor = null; })
+        .on_window_mouse_move((e, cx) => this.selectMove(e, cx))
+        .on_window_mouse_up("left", () => { this.anchor = null; this.dragY = null; })
         .child(v_virtual_list("serial-log", lines.length, ROW_H, (i) => String(lines[i].n), (range) => {
           const out = [];
           for (let i = range.start; i < range.end; i++) {
@@ -547,56 +579,59 @@ export default class Serial extends View {
       : null;
 
     const empty = v_flex().flex_1().min_h(0).items_center().justify_center().gap(6).text_color(t.dim)
-      .child(div().text_size(13).text_color(t.muted).child(!this.pyserial ? "pyserial is missing" : active ? "Waiting for data…" : this.ports.length ? "Choose a port and Connect" : "Plug in a board"))
-      .child(div().text_size(11.5).child(!this.pyserial ? `Install it: ${PY} -m pip install --user pyserial` : active ? "Lines appear here as the device sends them." : "Ports refresh by themselves. Most boards use 115200 baud."));
+      .child(div().text_size(13).text_color(t.muted).child(!this.pyserial ? "Falta pyserial" : active ? "Esperando datos…" : this.ports.length ? "Elige un puerto y conecta" : "Conecta una placa"))
+      .child(div().text_size(11.5).child(!this.pyserial ? `Instálalo: ${PY} -m pip install --user pyserial` : active ? "Las líneas aparecen aquí a medida que el dispositivo las envía." : "Los puertos se actualizan solos. La mayoría de placas usan 115200 baudios."));
 
     const canSend = connected && this.draft.trim().length > 0;
     const sendBar = h_flex().px(12).py(8).gap(8).items_center().flex_none().border_t_1().border_color(t.border)
       .child(h_flex().flex_1().h(32).px(10).items_center().rounded(8).border_1().border_color(connected ? t.accent : t.border).bg(t.background)
         .child(Input.new(this.input).flex_1().h_full().font_family(mono).text_size(12.5).text_color(t.foreground)))
-      .child(div().id("ending-wrap").flex_none().tooltip("Added after each line you send. Most boards (MicroPython, Arduino) expect LF").child(segmented("ending", ENDINGS, p.ending, (v) => this.setPref("ending", v))))
-      .child(chip("send-hex", "Hex", p.sendHex, (_e, cx) => { this.setPref("sendHex", !p.sendHex); cx.notify(); }, "Send hex bytes, e.g. 01 03 00 00 00 0A"))
+      .child(div().id("ending-wrap").flex_none().tooltip("Se agrega al final de cada envío. La mayoría de placas (MicroPython, Arduino) esperan LF. Ninguno = sin terminación").child(segmented("ending", ENDINGS, p.ending, (v) => this.setPref("ending", v))))
+      .child(chip("send-hex", "Hex", p.sendHex, (_e, cx) => { this.setPref("sendHex", !p.sendHex); cx.notify(); }, "Enviar bytes en hex, p. ej. 01 03 00 00 00 0A"))
       .child(h_flex().id("send").h(32).px(14).items_center().rounded(8).text_size(12).font_semibold()
         .bg(canSend ? t.accent : t.raised).text_color(canSend ? t.background : t.dim)
         .when(canSend, (el) => el.cursor_pointer().on_click((_e, cx) => this.send(cx)))
-        .tooltip(!connected ? "Connect first" : canSend ? "Send (Enter)" : "Type something to send")
-        .child("Send"));
+        .tooltip(!connected ? "Conecta primero" : canSend ? "Enviar (Enter)" : "Escribe algo para enviar")
+        .child("Enviar"));
 
     // Status bar: a fixed strip under the log for the view state, the selection and notices.
     // It's always there at the same height, so nothing covers the log or moves it.
     const link = (id, label, color, action, tip) => div().id(id).flex_none().text_color(color).cursor_pointer()
       .hover((s) => s.underline()).when(Boolean(tip), (el) => el.tooltip(tip)).on_click(action).child(label);
     const sep = () => div().w(1).h(14).flex_none().bg(t.border);
-    const plural = (k, word) => `${k} ${word}${k === 1 ? "" : "s"}`;
+    const plural = (k, one, many) => `${k} ${k === 1 ? one : many}`;
     const waiting = this.lines.length && this.frozen ? Math.max(0, (this.lines[this.lines.length - 1]?.n ?? 0) - (this.frozen[this.frozen.length - 1]?.n ?? 0)) : 0;
     const viewState = this.paused
-      ? [div().flex_none().text_color(t.blocked).child(`Paused · ${waiting ? plural(waiting, "new line") : "nothing new yet"} · still recording`),
-        link("resume", "Resume", t.accent, (_e, cx) => this.togglePause(cx))]
+      ? [div().flex_none().text_color(t.blocked).child(`Pausado · ${waiting ? plural(waiting, "línea nueva", "líneas nuevas") : "nada nuevo aún"} · sigue grabando`),
+        link("resume", "Reanudar", t.accent, (_e, cx) => this.togglePause(cx))]
+      : !p.autoscroll
+        ? [div().flex_none().text_color(t.blocked).child("Autoscroll apagado"),
+          link("latest", "↓ Lo último", t.accent, (_e, cx) => { this.scroll.scroll_to_bottom(); cx.notify(); }, "Ir a la última línea (sin activar el autoscroll)")]
       : !this.follow && lines.length
-        ? [div().flex_none().text_color(t.blocked).child("Scrolled up"),
-          link("latest", "↓ Latest", t.accent, (_e, cx) => this.jumpToLatest(cx), "Follow new lines again")]
-        : [div().flex_none().text_color(active ? t.done : t.dim).child(active ? "● Live" : "○ Idle")];
+        ? [div().flex_none().text_color(t.blocked).child("Desplazado arriba"),
+          link("latest", "↓ Lo último", t.accent, (_e, cx) => this.jumpToLatest(cx), "Volver a seguir las líneas nuevas")]
+        : [div().flex_none().text_color(active ? t.done : t.dim).child(active ? "● En vivo" : "○ Inactivo")];
     const picked = this.sel ? this.selectedLines().length : 0;
     const selection = picked
-      ? [sep(), div().flex_none().text_color(this.copied ? t.done : t.foreground).child(this.copied ? `Copied ${plural(picked, "line")}` : `${plural(picked, "line")} selected`),
-        link("sel-copy", "Copy", t.accent, (_e, cx) => this.copySelection(cx), "Copy to the clipboard (⌘C)"),
-        link("sel-clear", "✕", t.dim, (_e, cx) => { this.clearSelection(cx); this.input.focus(); }, "Clear the selection (Esc)")]
+      ? [sep(), div().flex_none().text_color(this.copied ? t.done : t.foreground).child(this.copied ? `${plural(picked, "línea copiada", "líneas copiadas")}` : `${plural(picked, "línea seleccionada", "líneas seleccionadas")}`),
+        link("sel-copy", "Copiar", t.accent, (_e, cx) => this.copySelection(cx), "Copiar al portapapeles (⌘C)"),
+        link("sel-clear", "✕", t.dim, (_e, cx) => { this.clearSelection(cx); this.input.focus(); }, "Quitar la selección (Esc)")]
       : [];
     const n = this.notice;
     const message = (text, color) => div().min_w(0).truncate().text_color(color).tooltip(text).child(text);
     const notices = this.orphans.length && !this.session
-      ? [message(`${this.orphans.length === 1 ? "A session is" : `${this.orphans.length} sessions are`} running without a tab: ${this.orphans.map((o) => `${shortPort(o.state.settings?.port)}${o.state.record ? " (recording)" : ""}`).join(", ")}`, t.blocked),
-        ...this.orphans.map((o) => link(`attach-${o.id}`, `Open ${shortPort(o.state.settings?.port)}`, t.accent, (_e, cx) => this.attach(o.id, cx)))]
+      ? [message(`${this.orphans.length === 1 ? "Hay una sesión" : `Hay ${this.orphans.length} sesiones`} sin pestaña: ${this.orphans.map((o) => `${shortPort(o.state.settings?.port)}${o.state.record ? " (grabando)" : ""}`).join(", ")}`, t.blocked),
+        ...this.orphans.map((o) => link(`attach-${o.id}`, `Abrir ${shortPort(o.state.settings?.port)}`, t.accent, (_e, cx) => this.attach(o.id, cx)))]
       : n
         ? [message(n.text, n.error ? t.ansi1 : t.done),
-          ...(n.path ? [link("notice-show", "Show in Finder", t.accent, () => exec("open", ["-R", n.path]).catch(() => {}))] : []),
-          ...(n.offerDelete ? [link("notice-delete", "Delete", t.ansi1, (_e, cx) => {
+          ...(n.path ? [link("notice-show", "Mostrar en Finder", t.accent, () => exec("open", ["-R", n.path]).catch(() => {}))] : []),
+          ...(n.offerDelete ? [link("notice-delete", "Eliminar", t.ansi1, (_e, cx) => {
             exec("rm", ["-f", n.path]).catch(() => {});
-            this.notice = { text: "Recording deleted" }; cx.notify();
-          }, "Delete this recording to free space")] : []),
-          link("notice-close", "✕", t.dim, (_e, cx) => { this.notice = null; cx.notify(); }, "Dismiss")]
+            this.notice = { text: "Grabación eliminada" }; cx.notify();
+          }, "Eliminar esta grabación para liberar espacio")] : []),
+          link("notice-close", "✕", t.dim, (_e, cx) => { this.notice = null; cx.notify(); }, "Cerrar")]
         : connected && p.ending === "None"
-          ? [message("No line ending: most boards wait for Enter, choose LF to send it", t.blocked)]
+          ? [message("Sin terminación de línea: la mayoría de placas esperan Enter, elige LF para enviarlo", t.blocked)]
           : [];
     const statusBar = h_flex().id("status-bar").h(30).flex_none().px(12).gap(10).items_center()
       .border_t_1().border_color(t.border).bg(t.chrome).text_size(11.5)
