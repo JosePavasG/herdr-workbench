@@ -110,7 +110,12 @@ export default class Tabs extends View {
     const active = allSpaces.find(space => space.active);
     const local = active?.machine ? allSpaces.find(space => !space.machine) : active;
     if (active?.machine && !local) return;
-    const python = window()?.platform === "windows" ? ["python", "-X", "utf8"] : ["python3"];
+    // macOS and Linux: the Serial tab (workbench-serial). Windows keeps the terminal console.
+    if (window()?.platform !== "windows") {
+      run("tab.new", { name: "Serial", space: local?.id, mod: "workbench-serial" });
+      return;
+    }
+    const python = ["python", "-X", "utf8"];
     run("tab.new", {
       name: "Serial Console",
       space: local?.id,

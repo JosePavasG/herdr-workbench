@@ -9,7 +9,9 @@ computer from one window.
 - **Sessions**: every running agent chat on every computer, with rename, pin, search
   and filters by AI account and computer.
 - **Usage**: what is left of your Claude and Antigravity plans, per window.
-- **Tabs** that follow each agent's chat name, and a serial console.
+- **Tabs** that follow each agent's chat name.
+- **Serial** (`workbench-serial`): a serial monitor for electronics with auto-reconnect,
+  hex, filters and optional recording.
 - **Files** (`workbench-files`): Herdr's file tree for the focused terminal's folder,
   hiding system and version-control clutter like VS Code (`.git`, `.DS_Store`,
   `Thumbs.db`, `.localized`…).
@@ -189,22 +191,36 @@ reads the active account live and shows the last reading for the others.
   there once per account as `agy-<account>.cmd`.
 - List the accounts in `antigravityAccounts` and run each launcher once to sign in.
 
-## Serial console
+## Serial
 
-On macOS or Linux, install `picocom` (or, on macOS, PySerial for the system Python:
-`/usr/bin/python3 -m pip install --user pyserial`). On Windows, from the cloned repo:
+Click **Serial** beside **Files**, or **+ → Serial Terminal**: a serial monitor for
+electronics in its own tab (`workbench-serial`), in Herdr's colors. It needs PySerial for
+the system Python: `/usr/bin/python3 -m pip install --user pyserial`.
 
-```powershell
-python -m pip install -r requirements-windows.txt
-python scripts/install.py --activate
-```
+- **Port, Baud, 8N1** open floating pickers. Ports show their chip and USB VID:PID and
+  refresh when you plug a board in; the saved port is picked again when it's back.
+- **Connect** opens the port with DTR and RTS on, like the Arduino IDE (boards with
+  native USB, such as the RP2040 or ESP32-S3, only send while DTR is on). **DTR**,
+  **RTS** and **Reset board** (an RTS pulse for the ESP32/Arduino auto-reset circuit)
+  are in the second row.
+- **Auto-reconnect:** a board that resets or is unplugged is reopened when it's back.
+- **The log:** time of each line (ms), **Hex** view, **Pause** (data keeps arriving and
+  recording), **Clear**, **Filter**, errors in red and warnings in amber. It keeps the
+  last 1,500 lines.
+- **Send:** Enter sends, Up/Down walk the history, line ending LF, CR, CRLF or none,
+  and **Hex** to send raw bytes (`01 03 00 00 00 0A`).
+- **Record** is off by default: nothing goes to disk until you press it. It saves
+  every line with its date and time to `~/Documents/Herdr Serial Logs/<port>_<date>.log`
+  and shows the file size. A recording keeps going if you close the tab or the
+  window; opening Serial again offers to reopen that session.
+- **Commands** for `keys.json` or `herdr-app do`: `workbench-serial.connect`,
+  `.disconnect`, `.toggle`, `.record`, `.clear`, `.pause`, `.reset`.
 
-Click **Serial** beside **Files**, or **+ → Serial Terminal**. The defaults are
-**115200 baud**, **8N1**, no flow control and **LF** on Enter. **Connect** (or **C**)
-opens the port in a native Herdr terminal with ANSI colors; **Ctrl+]** or **Ctrl+A,
-Ctrl+Q** (or the tab bar's **Disconnect**) returns to the settings. **Theme** follows
-Herdr or forces dark or light; **Record log** saves the raw bytes to a `.log` file under
-`~/Documents/Herdr Serial Logs`. Ports are opened on the computer running Herdr.
+`serial_bridge.py` holds the port in its own process and talks to the tab through
+files in `~/.config/herdr-app/data/workbench-serial/`; a session without a tab ends
+after 30 seconds unless it records. Ports are opened on the computer running Herdr.
+On Windows, Serial still opens the terminal console (`serial_console.py`, with
+`requirements-windows.txt`).
 
 ## Drawings
 

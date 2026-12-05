@@ -1,0 +1,446 @@
+// Serial: a serial monitor for electronics in its own tab.
+// serial_bridge.py (pyserial) holds the port in its own process and talks to this tab
+// through files in data/workbench-serial/<session>/, so a recording keeps going while
+// the tab or the window is closed; reopening Serial offers to attach to it.
+// Features people ask for most in serial monitors: ports listed with their chip name and
+// hot-plug refresh, auto-reconnect when a board resets or is unplugged, DTR/RTS control
+// that doesn't reset the board on connect, a reset button, timestamps, hex view and hex
+// send, filter, error/warning highlight, pause without losing data, send history, line
+// ending choice, and long unattended recordings to a timestamped log file.
+// Keys: Enter sends, Up/Down walk the send history, Escape returns to the send box.
+// Commands (keys.json or herdr-app do): workbench-serial.connect, .disconnect, .toggle,
+// .record, .clear, .pause, .reset.
+
+import { View, div } from "gpui-kit";
+import { v_flex, h_flex, InputState, Input, v_virtual_list, VirtualListScrollHandle, Scrollbar, Popover } from "gpui-base";
+import { theme, settings, nextCommand, exec, readTextFile, watchFolder, appHome, home, props, checking, window } from "herdr";
+
+const PY = "/usr/bin/python3";
+const BAUDS = [300, 1200, 2400, 4800, 9600, 19200, 38400, 57600, 74880, 115200, 230400, 250000, 460800, 500000, 921600, 1000000, 2000000];
+const OPTIONS = {
+  bytesize: [8, 7, 6, 5],
+  parity: ["None", "Even", "Odd", "Mark", "Space"],
+  stopbits: [1, 2],
+  flow: ["None", "RTS/CTS", "XON/XOFF"],
+};
+const ENDINGS = ["LF", "CR", "CRLF", "None"];
+const LOG_FOLDER = "~/Documents/Herdr Serial Logs";
+const HISTORY_MAX = 50;
+const ROW_H = 19;
+// The tab touches its session's "alive" file this often; the bridge ends a session
+// left without a tab (unless it records).
+const ALIVE_MS = 5000;
+const ERROR_RE = /\b(error|err|fail(ed|ure)?|fatal|panic|exception|abort(ed)?|guru meditation|brownout)\b/i;
+const WARN_RE = /\b(warn(ing)?|timeout|retry(ing)?)\b/i;
+
+const shortPort = (device) => (device ?? "").replace(/^\/dev\/(cu\.|tty\.)?/, "");
+function bytes(n) {
+  return n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} kB` : `${(n / 1048576).toFixed(1)} MB`;
+}
+function since(t) {
+  const s = Math.max(0, Math.round(Date.now() / 1000 - t));
+  return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m` : `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`;
+}
+function stamp(t) {
+  const d = new Date(t * 1000);
+  const p = (n, w = 2) => String(n).padStart(w, "0");
+  return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}.${p(d.getMilliseconds(), 3)}`;
+}
+
+export default class Serial extends View {
+  init(_props, cx) {
+    let saved = {};
+    try { saved = JSON.parse(localStorage.getItem("prefs") ?? "{}") ?? {}; } catch {}
+    this.prefs = {
+      port: null, baud: 115200, bytesize: 8, parity: "None", stopbits: 1, flow: "None",
+      ending: "LF", timestamps: true, hex: false, sendHex: false, folder: LOG_FOLDER, history: [],
+      ...saved,
+    };
+    this.ports = [];
+    this.pyserial = true;
+    this.state = null;
+    this.lines = [];
+    this.picker = null; // "port" | "baud" | "advanced"
+    this.paused = false;
+    this.frozen = null; // lines kept on screen while paused
+    this.filter = "";
+    this.histIndex = -1;
+    this.cmdSeq = 0;
+    this.orphans = [];
+    this.handle = cx.focus_handle();
+    this.scroll = VirtualListScrollHandle.new();
+
+    this.input = InputState.new({ placeholder: "Send to the device…  (Enter)" });
+    this.input.on("submit", (_e, cx) => this.send(cx));
+    this.search = InputState.new({ placeholder: "Filter" });
+    this.search.on("change", (_e, cx) => { this.filter = this.search.value().trim().toLowerCase(); cx.notify(); });
+    this.baudInput = InputState.new({ placeholder: "Custom baud" });
+    this.baudInput.on("submit", (_e, cx) => {
+      const v = parseInt(this.baudInput.value(), 10);
+      if (v > 0) { this.setPref("baud", v); this.picker = null; cx.notify(); }
+    });
+
+    if (checking()) return;
+    this.base = `${appHome()}/data/workbench-serial`;
+    this.session = props()?.session ?? null;
+    cx.timer.every(2000, (cx) => { if (!this.state?.connected) this.refreshPorts(cx); });
+    cx.timer.every(ALIVE_MS, () => { if (this.dir) exec("touch", [`${this.dir}/alive`]).catch(() => {}); });
+    cx.timer.every(500, (cx) => { this.read(cx); });
+    this.start(cx);
+  }
+
+  setPref(key, value) {
+    this.prefs[key] = value;
+    try { localStorage.setItem("prefs", JSON.stringify(this.prefs)); } catch {}
+  }
+
+  get dir() { return this.session ? `${this.base}/${this.session}` : null; }
+
+  async start(cx) {
+    await exec("mkdir", ["-p", this.base]).catch(() => {});
+    // Drop the folders of sessions that ended (their bridge stopped); recordings live elsewhere.
+    await exec("sh", ["-c", 'for d in "$1"/*/; do [ -f "$d/state.json" ] && grep -q "\"running\": false" "$d/state.json" && rm -rf "$d"; done; true', "sh", this.base]).catch(() => {});
+    this.findOrphans(cx);
+    this.refreshPorts(cx);
+    if (this.session) this.watch(cx);
+    // Commands for keys.json ("cmd-shift-s": "workbench-serial:connect") and herdr-app do.
+    cx.spawn(async (cx) => {
+      for (;;) {
+        const c = await nextCommand();
+        const active = this.state?.connected || this.state?.reconnecting;
+        if (c === "focus") this.input.focus();
+        else if (c === "connect") await this.connect(cx);
+        else if (c === "disconnect") await this.disconnect(cx);
+        else if (c === "toggle") active ? await this.disconnect(cx) : await this.connect(cx);
+        else if (c === "record" && this.state?.running) await this.command("record", { on: !this.state.record, folder: this.prefs.folder });
+        else if (c === "clear") { await this.command("clear"); this.lines = []; }
+        else if (c === "pause") this.togglePause(cx);
+        else if (c === "reset") await this.command("reset");
+        cx.notify();
+      }
+    });
+  }
+
+  // Sessions still running without a tab (a recording left going): offered to attach.
+  async findOrphans(cx) {
+    const script = 'for d in "$1"/*/; do [ -f "$d/state.json" ] || continue; a=0; [ -f "$d/alive" ] && a=$(stat -f %m "$d/alive" 2>/dev/null || stat -c %Y "$d/alive"); printf "%s\\t%s\\n" "$(basename "$d")" "$a"; done';
+    const r = await exec("sh", ["-c", script, "sh", this.base]).catch(() => null);
+    const found = [];
+    for (const row of (r?.stdout ?? "").split("\n").filter(Boolean)) {
+      const [id, alive] = row.split("\t");
+      if (id === this.session || Date.now() / 1000 - Number(alive) < 12) continue;
+      try {
+        const st = JSON.parse(await readTextFile(`${this.base}/${id}/state.json`) ?? "null");
+        if (st?.running && Date.now() / 1000 - st.updated < 10) found.push({ id, state: st });
+      } catch {}
+    }
+    this.orphans = found;
+    cx.notify();
+  }
+
+  async refreshPorts(cx) {
+    const r = await exec(PY, [`${appHome()}/mods/workbench-serial/serial_bridge.py`, "--list"]).catch(() => null);
+    try {
+      const d = JSON.parse(r?.stdout || "{}");
+      this.pyserial = d.pyserial !== false;
+      this.ports = d.ports ?? [];
+      // The saved port when it's plugged in, else the first one there is.
+      if (this.ports.length && !this.ports.some((x) => x.device === this.prefs.port) && !this.state?.connected && !this.state?.reconnecting) this.setPref("port", this.ports[0].device);
+    } catch { this.pyserial = Boolean(r && r.code === 0); }
+    cx.notify();
+  }
+
+  // Starts a bridge for this tab (its own session folder) if none is running.
+  async ensureBridge() {
+    if (this.state?.running && Date.now() / 1000 - this.state.updated < 10) return;
+    this.session = this.session ?? `s${Date.now().toString(36)}`;
+    const dir = this.dir;
+    await exec("mkdir", ["-p", `${dir}/cmd`]);
+    await exec("touch", [`${dir}/alive`]);
+    await exec("sh", ["-c", 'nohup "$0" "$1" --dir "$2" >"$2/bridge.log" 2>&1 &', PY, `${appHome()}/mods/workbench-serial/serial_bridge.py`, dir]);
+  }
+
+  async command(op, args = {}) {
+    if (!this.dir) return;
+    this.cmdSeq += 1;
+    const name = `${Date.now()}-${String(this.cmdSeq).padStart(5, "0")}.json`;
+    const path = `${this.dir}/cmd/${name}`;
+    await exec("sh", ["-c", 'printf "%s" "$1" > "$2.tmp" && mv "$2.tmp" "$2"', "sh", JSON.stringify({ op, ...args }), path]).catch(() => {});
+  }
+
+  watch(cx) {
+    if (this.watching === this.dir) return;
+    this.watching = this.dir;
+    const dir = this.dir;
+    cx.spawn(async (cx) => {
+      while (this.watching === dir) {
+        const w = watchFolder(dir);
+        this.watchHandle = w;
+        await w;
+        await this.read(cx);
+      }
+    });
+  }
+
+  async read(cx) {
+    if (!this.dir || this.reading) return;
+    this.reading = true;
+    try {
+      const st = JSON.parse(await readTextFile(`${this.dir}/state.json`) ?? "null");
+      if (st) this.state = st;
+      const tail = JSON.parse(await readTextFile(`${this.dir}/tail.json`) ?? "null");
+      if (tail && tail.seq !== this.tailSeq) {
+        // Follow new lines only while the view is at its end (scrolling up stops following).
+        const off = this.scroll.offset().y, view = this.scroll.viewport_size().height, size = this.scroll.content_size().height;
+        const atEnd = size <= view + 1 || off + view >= size - ROW_H * 2;
+        this.tailSeq = tail.seq;
+        this.lines = tail.lines ?? [];
+        if (atEnd && !this.paused) this.scroll.scroll_to_bottom();
+      }
+    } catch {}
+    this.reading = false;
+    cx.notify();
+  }
+
+  async connect(cx) {
+    if (!this.prefs.port) { this.picker = "port"; cx.notify(); return; }
+    this.picker = null;
+    await this.ensureBridge();
+    this.watch(cx);
+    const p = this.prefs;
+    await this.command("connect", {
+      port: p.port, baud: p.baud, bytesize: p.bytesize, parity: p.parity, stopbits: p.stopbits, flow: p.flow,
+      dtr: this.state?.settings?.port ? this.state.dtr : true, rts: this.state?.settings?.port ? this.state.rts : true,
+    });
+    cx.notify();
+  }
+
+  async disconnect(cx) {
+    await this.command("disconnect");
+    cx.notify();
+  }
+
+  attach(id, cx) {
+    this.session = id;
+    this.orphans = this.orphans.filter((o) => o.id !== id);
+    exec("touch", [`${this.dir}/alive`]).catch(() => {});
+    this.watch(cx);
+    this.read(cx);
+  }
+
+  send(cx) {
+    const text = this.input.value();
+    if (!text && !this.prefs.ending) return;
+    if (!this.state?.connected) return;
+    this.command("send", { text, ending: this.prefs.ending, hex: this.prefs.sendHex });
+    if (text) {
+      const h = [text, ...this.prefs.history.filter((x) => x !== text)].slice(0, HISTORY_MAX);
+      this.setPref("history", h);
+    }
+    this.histIndex = -1;
+    this.input.set_value("");
+    cx.notify();
+  }
+
+  key(e, cx) {
+    const h = this.prefs.history;
+    if (e.key === "up" && h.length) {
+      this.histIndex = Math.min(h.length - 1, this.histIndex + 1);
+      this.input.set_value(h[this.histIndex]);
+    } else if (e.key === "down" && this.histIndex >= 0) {
+      this.histIndex -= 1;
+      this.input.set_value(this.histIndex >= 0 ? h[this.histIndex] : "");
+    } else if (e.key === "escape") {
+      this.picker = null;
+      this.input.focus();
+    } else return;
+    cx.stop_propagation();
+    cx.notify();
+  }
+
+  togglePause(cx) {
+    this.paused = !this.paused;
+    this.frozen = this.paused ? this.lines : null;
+    cx.notify();
+  }
+
+  shown() {
+    const lines = this.paused ? this.frozen ?? [] : this.lines;
+    if (!this.filter) return lines;
+    return lines.filter((l) => l.s.toLowerCase().includes(this.filter) || (this.prefs.hex && (l.h ?? "").includes(this.filter)));
+  }
+
+  render() {
+    const t = theme();
+    const st = this.state;
+    const p = this.prefs;
+    const connected = Boolean(st?.connected);
+    const trying = Boolean(st?.reconnecting);
+    const active = connected || trying;
+    const recording = Boolean(st?.record);
+    const font = settings();
+    const mono = font?.font_family ?? "Menlo";
+    const lines = this.shown();
+    const portInfo = this.ports.find((x) => x.device === p.port);
+
+    const chip = (id, label, on, action, tip, opts = {}) => h_flex().id(id).h(26).px(9).gap(5).items_center().rounded(7).flex_none()
+      .when(Boolean(opts.w), (el) => el.w(opts.w).justify_center().overflow_hidden())
+      .text_size(11.5).cursor_pointer().border_1()
+      .border_color(on ? (opts.color ?? t.accent) : t.border).bg(on ? (opts.color ?? t.accent) + "22" : t.chrome)
+      .text_color(on ? t.foreground : t.muted).hover((s) => s.text_color(t.foreground).bg(t.raised))
+      .when(Boolean(tip), (el) => el.tooltip(tip)).on_click(action).child(label);
+    // A field opens its options in a floating popover anchored under it (nothing moves).
+    const field = (id, label, value, picker, w) => {
+      const open = this.picker === picker;
+      const trigger = h_flex().id(`${id}-trigger`).w(w).h(30).px(10).gap(6).items_center().rounded(8).flex_none()
+        .border_1().border_color(open ? t.accent : t.border).bg(t.background).cursor_pointer()
+        .hover((s) => s.border_color(t.accent))
+        .when(Boolean(label), (el) => el.child(div().text_size(10.5).text_color(t.dim).child(label)))
+        .child(div().flex_1().min_w(0).text_size(12).font_medium().text_color(value ? t.foreground : t.dim).truncate().child(value || "Choose"))
+        .child(div().text_size(9).text_color(t.dim).child(open ? "▲" : "▼"));
+      return Popover.new(id).anchor("top_left").trigger(trigger).open(open)
+        .on_open_change((o, cx) => { this.picker = o ? picker : this.picker === picker ? null : this.picker; cx.notify(); })
+        .when(open, (el) => el.content(pickerContent(picker)));
+    };
+    const segmented = (id, values, value, set) => h_flex().id(id).gap(2).p(2).rounded(7).bg(t.chrome).border_1().border_color(t.border)
+      .children(values.map((v, i) => div().id(`${id}-${i}`).px(8).h(22).rounded(5).flex().items_center().text_size(11).cursor_pointer()
+        .bg(v === value ? t.selected : t.chrome).text_color(v === value ? t.foreground : t.dim)
+        .on_click((_e, cx) => { set(v); cx.notify(); }).child(String(v))));
+
+    // Status: connected · time · counters, or reconnecting, or the error.
+    const status = connected
+      ? `Connected ${since(st.connected_at)} · RX ${bytes(st.rx)} · TX ${bytes(st.tx)}`
+      : trying ? `Waiting for ${shortPort(st.settings?.port)}…` : st?.error ? st.error : "Disconnected";
+    const statusColor = connected ? t.done : trying ? t.blocked : st?.error ? t.ansi1 : t.dim;
+
+    // The floating card each field opens.
+    const card = (w) => v_flex().id("picker-card").w(w).mt(4).p(8).gap(5).rounded(10).border_1().border_color(t.border)
+      .bg(t.raised).shadow_lg().text_color(t.foreground);
+    const pickerContent = (kind) => {
+    if (kind === "port") {
+      return card(560)
+        .child(h_flex().gap(8).items_center()
+          .child(div().text_size(11).text_color(t.dim).child(this.ports.length ? "Ports on this computer (refreshes when you plug a device)" : "No serial ports found. Plug a device; the list refreshes by itself."))
+          .child(div().flex_1())
+          .child(chip("rescan", "Rescan", false, (_e, cx) => this.refreshPorts(cx))))
+        .children(this.ports.map((x, i) => h_flex().id(`port-${i}`).h(34).px(10).gap(10).items_center().rounded(7).cursor_pointer()
+          .bg(x.device === p.port ? t.selected : t.raised).hover((s) => s.bg(t.selected))
+          .on_click((_e, cx) => { this.setPref("port", x.device); this.picker = null; cx.notify(); })
+          .child(div().w(190).flex_none().truncate().font_family(mono).text_size(12).text_color(t.foreground).child(shortPort(x.device)))
+          .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.muted).child([x.description, x.manufacturer].filter(Boolean).join(" · ") || "Serial port"))
+          .when(Boolean(x.vid), (el) => el.child(div().text_size(10.5).font_family(mono).text_color(t.dim).child(`${x.vid}:${x.pid}`)))));
+    } else if (kind === "baud") {
+      return card(520)
+        .child(h_flex().gap(4).flex_wrap()
+          .children(BAUDS.map((b) => chip(`baud-${b}`, String(b), b === p.baud, (_e, cx) => { this.setPref("baud", b); this.picker = null; cx.notify(); }))))
+        .child(h_flex().gap(6).items_center()
+          .child(div().text_size(11).text_color(t.dim).child("Other"))
+          .child(Input.new(this.baudInput).w(140).h(26).px(8).rounded(6).border_1().border_color(t.border).bg(t.background).text_size(12).text_color(t.foreground)));
+    } else if (kind === "advanced") {
+      const row = (label, el) => h_flex().gap(8).items_center().child(div().w(70).text_size(11).text_color(t.dim).child(label)).child(el);
+      return card(380)
+        .child(row("Data bits", segmented("bits", OPTIONS.bytesize, p.bytesize, (v) => this.setPref("bytesize", v))))
+        .child(row("Parity", segmented("parity", OPTIONS.parity, p.parity, (v) => this.setPref("parity", v))))
+        .child(row("Stop bits", segmented("stop", OPTIONS.stopbits, p.stopbits, (v) => this.setPref("stopbits", v))))
+        .child(row("Flow", segmented("flow", OPTIONS.flow, p.flow, (v) => this.setPref("flow", v))))
+        .child(div().text_size(10.5).text_color(t.dim).child(active ? "Changes apply on the next Connect." : "Most boards use 8N1 without flow control."));
+    }
+      return div();
+    };
+
+    const toolbar = h_flex().px(12).py(8).gap(8).items_center().flex_none().border_b_1().border_color(t.border)
+      .child(field("pick-port", "Port", portInfo ? `${shortPort(p.port)}${portInfo.description ? " · " + portInfo.description : ""}` : shortPort(p.port), "port", 300))
+      .child(field("pick-baud", "Baud", String(p.baud), "baud", 130))
+      .child(field("pick-advanced", "", `${p.bytesize}${p.parity[0]}${p.stopbits}${p.flow !== "None" ? " · " + p.flow : ""}`, "advanced", 120))
+      .child(h_flex().id("connect").w(104).h(30).justify_center().items_center().rounded(8).flex_none().cursor_pointer().text_size(12).font_semibold()
+        .bg(active ? t.raised : t.accent).text_color(active ? t.foreground : t.background)
+        .hover((s) => s.opacity(0.9))
+        .tooltip(active ? "Close the port" : "Open the port")
+        .on_click((_e, cx) => { active ? this.disconnect(cx) : this.connect(cx); })
+        .child(active ? "Disconnect" : "Connect"))
+      .child(div().flex_1().min_w(0))
+      .child(h_flex().w(340).flex_none().gap(6).items_center().justify_end()
+        .child(div().size(8).rounded(4).flex_none().bg(statusColor))
+        .child(div().min_w(0).truncate().text_size(11.5).text_color(connected ? t.foreground : statusColor).tooltip(status).child(status)));
+
+    // Second row: view options, board signals and recording.
+    const tools = h_flex().px(12).py(6).gap(6).items_center().flex_none().border_b_1().border_color(t.border)
+      .child(chip("t-time", "Time", p.timestamps, (_e, cx) => { this.setPref("timestamps", !p.timestamps); cx.notify(); }, "Show the time each line arrived"))
+      .child(chip("t-hex", "Hex", p.hex, (_e, cx) => { this.setPref("hex", !p.hex); cx.notify(); }, "Show the raw bytes"))
+      .child(chip("t-pause", this.paused ? "Paused" : "Pause", this.paused, (_e, cx) => this.togglePause(cx), "Freeze the view; data keeps arriving and recording", { color: t.blocked, w: 72 }))
+      .child(chip("t-clear", "Clear", false, (_e, cx) => { this.command("clear"); this.lines = []; this.frozen = this.paused ? [] : null; cx.notify(); }, "Clear the view (not the recording)"))
+      .child(h_flex().h(26).w(170).px(8).gap(6).items_center().rounded(7).border_1().border_color(this.filter ? t.accent : t.border).bg(t.background)
+        .child(div().text_size(11).text_color(t.dim).child("⌕"))
+        .child(Input.new(this.search).flex_1().h_full().text_size(11.5).text_color(t.foreground)))
+      .child(div().w(1).h(18).bg(t.border).mx(2))
+      .child(chip("t-dtr", "DTR", Boolean(st?.dtr), (_e, cx) => { this.command("signals", { dtr: !st?.dtr, rts: Boolean(st?.rts) }); cx.notify(); }, "Data Terminal Ready. On by default like the Arduino IDE: boards with native USB (Pico, Leonardo, ESP32-S3) only send while it's on"))
+      .child(chip("t-rts", "RTS", Boolean(st?.rts), (_e, cx) => { this.command("signals", { dtr: Boolean(st?.dtr), rts: !st?.rts }); cx.notify(); }, "Request To Send. On by default; with DTR off it holds an ESP32 in reset"))
+      .child(chip("t-reset", "Reset board", false, (_e, cx) => { this.command("reset"); cx.notify(); }, "Pulse RTS like the ESP32/Arduino auto-reset circuit"))
+      .child(div().flex_1())
+      .child(chip("t-rec", recording ? `● Recording · ${bytes(st.record_bytes ?? 0)}` : "● Record", recording, (_e, cx) => {
+        if (!this.dir || !st?.running) return;
+        this.command("record", { on: !recording, folder: p.folder }); cx.notify();
+      }, recording ? `Saving to ${st.record}\nKeeps going if you close this tab. Click to stop.` : `Off: nothing is saved to disk. Click to save everything received to a log file in ${p.folder}`, { color: t.ansi1, w: 230 }))
+      .child(chip("t-folder", "Logs", false, () => exec("sh", ["-c", 'mkdir -p "$1" && open "$1"', "sh", p.folder.replace(/^~/, home())]).catch(() => {}), "Open the log folder"));
+
+    // The log: one row per line, the newest at the bottom.
+    const rowColor = (l) => l.k === "tx" ? t.accent : l.k === "sys" ? t.dim : ERROR_RE.test(l.s) ? t.ansi1 : WARN_RE.test(l.s) ? t.blocked : t.foreground;
+    const log = lines.length
+      ? div().relative().flex_1().min_h(0)
+        .child(v_virtual_list("serial-log", lines.length, ROW_H, (i) => String(lines[i].n), (range) => {
+          const out = [];
+          for (let i = range.start; i < range.end; i++) {
+            const l = lines[i];
+            out.push(h_flex().id(`l-${l.n}`).px(12).h(ROW_H).gap(10).items_center().font_family(mono).text_size(12)
+              .when(l.k === "rx" && ERROR_RE.test(l.s), (el) => el.bg(t.ansi1 + "14"))
+              .when(p.timestamps, (el) => el.child(div().flex_none().w(86).text_color(t.dim).child(stamp(l.t))))
+              .child(div().flex_none().w(12).text_color(l.k === "tx" ? t.accent : t.dim).child(l.k === "tx" ? "→" : l.k === "sys" ? "•" : ""))
+              .child(div().flex_1().min_w(0).truncate().text_color(rowColor(l)).child(p.hex && l.k !== "sys" ? (l.h || "") : (l.s || " "))));
+          }
+          return out;
+        }).track_scroll(this.scroll).size_full())
+        .child(Scrollbar.vertical("serial-log").absolute().inset_0())
+      : null;
+
+    const empty = v_flex().flex_1().min_h(0).items_center().justify_center().gap(6).text_color(t.dim)
+      .child(div().text_size(13).text_color(t.muted).child(!this.pyserial ? "pyserial is missing" : active ? "Waiting for data…" : this.ports.length ? "Choose a port and Connect" : "Plug in a board"))
+      .child(div().text_size(11.5).child(!this.pyserial ? `Install it: ${PY} -m pip install --user pyserial` : active ? "Lines appear here as the device sends them." : "Ports refresh by themselves. Most boards use 115200 baud."));
+
+    const sendBar = h_flex().px(12).py(8).gap(8).items_center().flex_none().border_t_1().border_color(t.border)
+      .child(h_flex().flex_1().h(32).px(10).items_center().rounded(8).border_1().border_color(connected ? t.accent : t.border).bg(t.background)
+        .child(Input.new(this.input).flex_1().h_full().font_family(mono).text_size(12.5).text_color(t.foreground)))
+      .child(segmented("ending", ENDINGS, p.ending, (v) => this.setPref("ending", v)))
+      .child(chip("send-hex", "Hex", p.sendHex, (_e, cx) => { this.setPref("sendHex", !p.sendHex); cx.notify(); }, "Send hex bytes, e.g. 01 03 00 00 00 0A"))
+      .child(h_flex().id("send").h(32).px(14).items_center().rounded(8).cursor_pointer().text_size(12).font_semibold()
+        .bg(connected ? t.accent : t.raised).text_color(connected ? t.background : t.dim)
+        .on_click((_e, cx) => this.send(cx)).child("Send"));
+
+    // Notices float over the log's corner; nothing is inserted, so nothing moves.
+    const toast = (id, color, children) => v_flex().id(id).absolute().top(8).right(16).max_w(420).p(10).gap(6).rounded(10)
+      .border_1().border_color(color).bg(t.raised).shadow_lg().text_size(11.5).text_color(t.foreground).children(children);
+    const orphanToast = this.orphans.length && !this.session
+      ? toast("orphans", t.blocked, [
+        div().child(`${this.orphans.length === 1 ? "A session is" : `${this.orphans.length} sessions are`} still running without a tab: ${this.orphans.map((o) => `${shortPort(o.state.settings?.port)}${o.state.record ? " (recording)" : ""}`).join(", ")}`),
+        h_flex().gap(6).flex_wrap().children(this.orphans.map((o) => chip(`attach-${o.id}`, `Open ${shortPort(o.state.settings?.port)}`, false, (_e, cx) => this.attach(o.id, cx)))),
+      ])
+      : null;
+    const waiting = this.lines.length && this.frozen ? Math.max(0, (this.lines[this.lines.length - 1]?.n ?? 0) - (this.frozen[this.frozen.length - 1]?.n ?? 0)) : 0;
+    const pausedToast = this.paused
+      ? h_flex().id("paused").absolute().bottom(10).right(16).h(26).px(10).gap(8).items_center().rounded(8)
+        .border_1().border_color(t.blocked).bg(t.raised).shadow_lg().text_size(11).text_color(t.foreground)
+        .child(`Paused · ${waiting ? `${waiting} new line${waiting === 1 ? "" : "s"}` : "nothing new yet"} · still recording`)
+        .child(div().id("resume").text_color(t.accent).cursor_pointer().on_click((_e, cx) => this.togglePause(cx)).child("Resume"))
+      : null;
+
+    return v_flex().id("serial").track_focus(this.handle).key_context("Serial")
+      .on_key_down((e, cx) => this.key(e, cx))
+      .size_full().min_h(0).bg(t.background).text_color(t.foreground).text_size(12.5)
+      .child(toolbar)
+      .child(tools)
+      .child(div().relative().flex_1().min_h(0).flex().flex_col()
+        .child(log ?? empty)
+        .when(Boolean(orphanToast), (el) => el.child(orphanToast))
+        .when(Boolean(pausedToast), (el) => el.child(pausedToast)))
+      .child(sendBar);
+  }
+}
