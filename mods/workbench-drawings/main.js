@@ -10,9 +10,9 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { agents, run, theme, layout, readTextFile, exec, appHome, checking } from "herdr";
+import { agents, run, hc, theme, layout, readTextFile, exec, appHome, checking } from "herdr";
 
-const POLL_MS = 1500;
+const POLL_MS = 1000;
 // Herdr shows images only from its own folder: previews are copied here.
 const CACHE = "data/workbench-drawings";
 // After a click on a sheet, new renders don't move the selection for this long.
@@ -50,6 +50,32 @@ const workName = (dir) => {
 };
 // A terminal title without Claude's status glyph, to match a chat's name.
 const clean = (s) => (s ?? "").replace(/^[^\p{L}\p{N}]+/u, "").trim();
+
+// From Claude's screen: its status line ("✻ Cogitating… (2m 10s)") and its last
+// message or tool call, above the prompt box.
+function parseScreen(text) {
+  const lines = (text ?? "").split("\n");
+  let prompt = -1;
+  for (let i = lines.length - 1; i >= 0; i--) if (/^\s*❯/.test(lines[i])) { prompt = i; break; }
+  if (prompt < 1) return null;
+  let top = prompt - 1;
+  while (top > 0 && !/^\s*─/.test(lines[top])) top--;
+  const area = lines.slice(0, top > 0 ? top : prompt);
+  let status = null, statusAt = area.length;
+  for (let i = area.length - 1; i >= Math.max(0, area.length - 8); i--) {
+    const m = area[i].match(/^\s*([✻✳✢✶✽✺·∗*])\s+(\S.*)$/u);
+    if (m && (/…/.test(m[2]) || /\d+[smh]\b/.test(m[2]))) { status = m[2].trim(); statusAt = i; break; }
+  }
+  let message = null;
+  for (let i = statusAt - 1; i >= Math.max(0, statusAt - 80); i--) {
+    if (!/^\s*[⏺●•]\s/u.test(area[i])) continue;
+    const parts = [area[i].replace(/^\s*[⏺●•]\s+/u, "")];
+    for (let j = i + 1; j < statusAt && /^\s{2,}\S/.test(area[j]) && !/^\s*⎿/.test(area[j]); j++) parts.push(area[j].trim());
+    message = parts.join(" ").replace(/\s+/g, " ").slice(0, 420);
+    break;
+  }
+  return status || message ? { status, message } : null;
+}
 
 export default class Drawings extends View {
   init(_props, cx) {
@@ -122,6 +148,10 @@ export default class Drawings extends View {
           this.followFocus();
         }
         this.session = this.choose();
+        // Live: the chat's own screen, read through herdr-core.
+        const agent = this.session && agents().find((a) => !a.address.includes("/") && [clean(a.title), clean(a.tab_name), clean(a.pane_name)].includes(this.session.name));
+        this.screen = null;
+        if (agent) { try { const r = await hc(["read", agent.address]); if (r.code === 0) this.screen = parseScreen(r.stdout); } catch {} }
         const folder = this.session?.run ?? null;
         let data = null;
         if (folder) { try { data = JSON.parse(await readTextFile(`${folder}/progress.json`) ?? "null"); } catch {} }
@@ -246,6 +276,8 @@ export default class Drawings extends View {
       .tooltip(tip).on_click(action).child(label);
     const pdf = (d?.pdfs ?? []).find((p) => this.lang && p.toUpperCase().endsWith(`_${this.lang.toUpperCase()}.PDF`)) ?? (d?.pdfs ?? [])[0];
     const steps = s.steps ?? [];
+    // Running commands, and one that finished in the last two minutes.
+    const shells = (s.shells ?? []).filter((x) => x.running || Date.now() / 1000 - x.mtime < 120).slice(0, 2);
     // Thumbnails wrap into rows that fill the panel's width (about 64 px each).
     const cols = Math.max(3, Math.floor((width + 6) / 70));
     const thumbW = Math.floor((width - (cols - 1) * 6) / cols);
@@ -266,8 +298,17 @@ export default class Drawings extends View {
           .children(langs.length > 1 ? langs.map((l) => div().id(`lang-${l}`).px(6).h(18).rounded(5).flex().items_center().text_size(10.5).cursor_pointer()
             .bg(l === this.lang ? t.selected : t.chrome).text_color(l === this.lang ? t.foreground : t.dim)
             .on_click((_e, cx) => { this.lang = l; this.picked = Date.now(); cx.notify(); }).child(l.toUpperCase())) : []))
-        // What the chat is doing now: its latest step.
-        .when(steps.length > 0, (el) => el.child(h_flex().gap(6).items_start()
+        // What the chat is doing now, from its screen: status line and last message.
+        .when(Boolean(this.screen?.status), (el) => el.child(h_flex().gap(6).items_center()
+          .child(div().size(7).rounded(4).flex_none().bg(working ? t.working : t.dim))
+          .child(div().flex_1().min_w(0).truncate().text_size(11.5).font_medium().text_color(working ? t.foreground : t.muted).child(this.screen?.status ?? ""))))
+        .when(Boolean(this.screen?.message), (el) => el.child(div().text_size(11.5).text_color(t.muted).child(this.screen?.message ?? "")))
+        // Running commands: their latest output.
+        .children(shells.map((sh, i) => v_flex().id(`shell-${i}`).gap(1).px(8).py(6).rounded(6).bg(t.raised)
+          .child(div().text_size(10.5).font_medium().text_color(sh.running ? t.working : t.dim).child(sh.running ? "Command running" : `Command finished · ${ago(sh.mtime)}`))
+          .children((sh.tail.length ? sh.tail : ["(no output yet)"]).map((ln, k) => div().id(`shell-${i}-${k}`).truncate().text_size(10.5).text_color(t.muted).tooltip(ln).child(ln)))))
+        // Without a screen: the latest step from the transcript.
+        .when(!this.screen && steps.length > 0, (el) => el.child(h_flex().gap(6).items_start()
           .child(div().w(44).flex_none().text_size(10.5).text_color(t.dim).pt(1).child(ago(steps[0].t)))
           .child(div().flex_1().min_w(0).text_size(11.5).text_color(stepColor(steps[0].kind)).child(steps[0].text))))
         .when(Boolean(d) && !stale && d.fraction != null && d.stage !== "done", (el) => el.child(div().h(3).w_full().rounded(2).bg(t.raised)
@@ -303,9 +344,9 @@ export default class Drawings extends View {
           .when(Boolean(pdf), (el) => el.child(button("open-pdf", "Open PDF", pdf ? base(pdf) : "", () => exec("open", [pdf]).catch(() => {}))))
           .when(Boolean(this.folder), (el) => el.child(button("open-folder", "Folder", this.folder ?? "", () => exec("open", [this.folder]).catch(() => {}))))))
         // The chat's recent steps, newest first.
-        .when(steps.length > 1, (el) => el.child(v_flex().gap(3).flex_none()
+        .when(steps.length > (this.screen ? 0 : 1), (el) => el.child(v_flex().gap(3).flex_none()
           .child(div().pt(4).text_size(11).font_medium().text_color(t.dim).child(`Claude · ${s.name}`))
-          .children(steps.slice(1).map((x, i) => h_flex().id(`step-${i}`).gap(6).items_start()
+          .children(steps.slice(this.screen ? 0 : 1).map((x, i) => h_flex().id(`step-${i}`).gap(6).items_start()
             .child(div().w(44).flex_none().text_size(10.5).text_color(t.dim).child(ago(x.t)))
             .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(stepColor(x.kind)).tooltip(x.text).child(x.text)))))));
   }

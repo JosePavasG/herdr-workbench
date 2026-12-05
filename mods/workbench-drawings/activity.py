@@ -31,7 +31,8 @@ MAX_BACK = 40_000_000
 STEPS = 14
 RECENT_S = 12 * 3600
 SKILL_FILE = re.compile(r"/skills/technical-drawings/")
-SKILL_SCRIPT = re.compile(r"skills/technical-drawings/scripts/[\w./-]+\.py")
+# A skill script run with Python (reading or diffing its files doesn't count).
+SKILL_SCRIPT = re.compile(r"(?:^|&&|\|\||;|\n)\s*(?:\w+=\S+\s+)*(?:\S*python[\w.]*|\$PY)\s+(?:-\S+\s+)*[\w$~./-]*skills/technical-drawings/scripts/[\w./-]+\.py")
 
 
 def alive(pid: int) -> bool:
@@ -78,7 +79,10 @@ def uses_skill_block(block: dict) -> bool:
     if name == "Read":
         return bool(SKILL_FILE.search(str(args.get("file_path", ""))))
     if name == "Bash":
-        return bool(SKILL_SCRIPT.search(str(args.get("command", ""))))
+        # Only what runs: heredoc bodies and quoted text are data.
+        cmd = re.sub(r"<<-?\s*['\"]?(\w+)['\"]?.*?\n\1\b", " ", str(args.get("command", "")), flags=re.S)
+        cmd = re.sub(r"'[^']*'|\"[^\"]*\"", " ", cmd)
+        return bool(SKILL_SCRIPT.search(cmd))
     return False
 
 
@@ -220,6 +224,30 @@ def previews_of(steps: list[dict]) -> dict | None:
             "sheets": sheets, "pdfs": pdfs, "review": [], "log": []}
 
 
+def shells_of(session_id: str) -> list[dict]:
+    """The chat's background commands (Claude keeps their output in a tasks folder),
+    newest first: still running or not, and their last lines."""
+    out = []
+    pattern = os.path.join(f"/private/tmp/claude-{os.getuid()}", "*", session_id, "tasks", "*.output")
+    for path in sorted({os.path.realpath(p) for p in glob.glob(pattern) + glob.glob(pattern.replace("/private/tmp", "/tmp", 1))}):
+        try:
+            mtime = os.path.getmtime(path)
+            if time.time() - mtime > 3600 and os.path.getsize(path) > 0:
+                continue
+            with open(path, "rb") as f:
+                size = f.seek(0, os.SEEK_END)
+                f.seek(max(0, size - 8000))
+                text = f.read().decode("utf-8", "replace")
+        except OSError:
+            continue
+        lines = [ln.rstrip() for ln in text.replace("\r", "\n").splitlines() if ln.strip()]
+        done = any(ln.startswith("[exited with code") for ln in lines[-3:])
+        lines = [ln for ln in lines if not ln.startswith(("[exited with code", "Shell cwd was reset"))]
+        out.append({"id": os.path.basename(path)[:-7], "running": not done, "mtime": mtime, "tail": lines[-6:]})
+    out.sort(key=lambda x: (not x["running"], -x["mtime"]))
+    return out[:3]
+
+
 def main() -> None:
     seen = load(SEEN, {})
     runs = load(RUNS, {}).get("runs", [])
@@ -246,6 +274,7 @@ def main() -> None:
             "last": steps[-1]["t"] if steps else info.get("updatedAt", 0) / 1000,
             "run": run_of(steps, info.get("cwd") or "", runs),
             "previews": None,
+            "shells": shells_of(info.get("sessionId") or ""),
             "steps": [{k: s[k] for k in ("t", "kind", "text")} for s in steps[-STEPS:]][::-1],
         }
         if not item["run"]:
