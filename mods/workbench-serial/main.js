@@ -60,6 +60,9 @@ export default class Serial extends View {
     this.pyserial = true;
     this.state = null;
     this.lines = [];
+    this.sel = null;       // selected range of line numbers {a, b}
+    this.dragging = false;
+    this.copied = false;
     this.picker = null; // "port" | "baud" | "advanced"
     this.paused = false;
     this.frozen = null; // lines kept on screen while paused
@@ -251,7 +254,12 @@ export default class Serial extends View {
 
   key(e, cx) {
     const h = this.prefs.history;
-    if (e.key === "up" && h.length) {
+    if (this.sel && e.keystroke === "cmd-c") {
+      this.copySelection(cx);
+    } else if (this.sel && e.key === "escape") {
+      this.sel = null;
+      this.input.focus();
+    } else if (e.key === "up" && h.length) {
       this.histIndex = Math.min(h.length - 1, this.histIndex + 1);
       this.input.set_value(h[this.histIndex]);
     } else if (e.key === "down" && this.histIndex >= 0) {
@@ -297,6 +305,55 @@ export default class Serial extends View {
     }
     const shown = this.notice;
     cx.timer.after(15000, (cx) => { if (this.notice === shown) { this.notice = null; cx.notify(); } });
+    cx.notify();
+  }
+
+  // Line selection: press on a line and drag to pick a range (Shift+click extends it).
+  // Rows are matched by their line number, so new data doesn't move the selection.
+  rowAt(e) {
+    const y = e.local_position?.y;
+    const lines = this.shown();
+    if (y === undefined || !lines.length) return null;
+    const i = Math.floor((y + this.scroll.offset().y) / ROW_H);
+    return lines[Math.max(0, Math.min(lines.length - 1, i))].n;
+  }
+
+  selectDown(e, cx) {
+    if (e.bounds && e.local_position && e.local_position.x > e.bounds.width - 14) return;  // the scrollbar
+    const n = this.rowAt(e);
+    if (n === null) return;
+    this.sel = e.modifiers?.shift && this.sel ? { a: this.sel.a, b: n } : { a: n, b: n };
+    this.dragging = true;
+    this.copied = false;
+    this.follow = false;
+    this.handle.focus();  // so Cmd+C reaches the log rather than the send box
+    cx.notify();
+  }
+
+  selectMove(e, cx) {
+    if (!this.dragging || e.pressed_button !== "left") return;
+    const n = this.rowAt(e);
+    if (n !== null && this.sel && n !== this.sel.b) { this.sel = { a: this.sel.a, b: n }; cx.notify(); }
+  }
+
+  selectedLines() {
+    if (!this.sel) return [];
+    const lo = Math.min(this.sel.a, this.sel.b), hi = Math.max(this.sel.a, this.sel.b);
+    return this.shown().filter((l) => l.n >= lo && l.n <= hi);
+  }
+
+  // Copies the selected lines as shown: with the time and the raw bytes when those are on.
+  copySelection(cx) {
+    const p = this.prefs;
+    const text = this.selectedLines().map((l) => {
+      const body = p.hex && l.k !== "sys" ? (l.h || "") : (l.s || "");
+      return (p.timestamps ? stamp(l.t) + "  " : "") + (l.k === "tx" ? "→ " : "") + body;
+    }).join("\n");
+    if (!text) return;
+    cx.write_to_clipboard(text);
+    this.copied = true;
+    const sel = this.sel;
+    cx.timer.after(1500, (cx) => { if (this.sel === sel) { this.copied = false; cx.notify(); } });
     cx.notify();
   }
 
@@ -428,7 +485,7 @@ export default class Serial extends View {
       .child(chip("t-time", "Time", p.timestamps, (_e, cx) => { this.setPref("timestamps", !p.timestamps); cx.notify(); }, "Show the time each line arrived"))
       .child(chip("t-hex", "Hex", p.hex, (_e, cx) => { this.setPref("hex", !p.hex); cx.notify(); }, "Show the raw bytes"))
       .child(chip("t-pause", this.paused ? "Paused" : "Pause", this.paused, (_e, cx) => this.togglePause(cx), "Freeze the view; data keeps arriving and recording", { color: t.blocked, w: 72 }))
-      .child(chip("t-clear", "Clear", false, (_e, cx) => { this.command("clear"); this.lines = []; this.frozen = this.paused ? [] : null; cx.notify(); }, "Clear the view (not the recording)"))
+      .child(chip("t-clear", "Clear", false, (_e, cx) => { this.command("clear"); this.lines = []; this.sel = null; this.frozen = this.paused ? [] : null; cx.notify(); }, "Clear the view (not the recording)"))
       .child(h_flex().h(26).w(170).px(8).gap(6).items_center().rounded(7).border_1().border_color(this.filter ? t.accent : t.border).bg(t.background)
         .child(div().text_size(11).text_color(t.dim).child("⌕"))
         .child(Input.new(this.search).flex_1().h_full().text_size(11.5).text_color(t.foreground)))
@@ -445,15 +502,20 @@ export default class Serial extends View {
 
     // The log: one row per line, the newest at the bottom.
     const rowColor = (l) => l.k === "tx" ? t.accent : l.k === "sys" ? t.dim : ERROR_RE.test(l.s) ? t.ansi1 : WARN_RE.test(l.s) ? t.blocked : t.foreground;
+    const selLo = this.sel ? Math.min(this.sel.a, this.sel.b) : Infinity, selHi = this.sel ? Math.max(this.sel.a, this.sel.b) : -Infinity;
     const log = lines.length
-      ? div().id("serial-log-area").relative().flex_1().min_h(0)
+      ? div().id("serial-log-area").relative().flex_1().min_h(0).cursor_text()
         .on_scroll_wheel((e, cx) => this.wheel(e, cx))
+        .on_mouse_down("left", (e, cx) => this.selectDown(e, cx))
+        .on_mouse_move((e, cx) => this.selectMove(e, cx))
+        .on_window_mouse_up("left", () => { this.dragging = false; })
         .child(v_virtual_list("serial-log", lines.length, ROW_H, (i) => String(lines[i].n), (range) => {
           const out = [];
           for (let i = range.start; i < range.end; i++) {
             const l = lines[i];
             out.push(h_flex().id(`l-${l.n}`).px(12).h(ROW_H).gap(10).items_center().font_family(mono).text_size(12)
               .when(l.k === "rx" && ERROR_RE.test(l.s), (el) => el.bg(t.ansi1 + "14"))
+              .when(l.n >= selLo && l.n <= selHi, (el) => el.bg(t.selected))
               .when(p.timestamps, (el) => el.child(div().flex_none().w(86).text_color(t.dim).child(stamp(l.t))))
               .child(div().flex_none().w(12).text_color(l.k === "tx" ? t.accent : t.dim).child(l.k === "tx" ? "→" : l.k === "sys" ? "•" : ""))
               .child(div().flex_1().min_w(0).truncate().text_color(rowColor(l)).child(p.hex && l.k !== "sys" ? (l.h || "") : (l.s || " "))));
@@ -509,6 +571,15 @@ export default class Serial extends View {
         .child(div().id("resume").text_color(t.accent).cursor_pointer().on_click((_e, cx) => this.togglePause(cx)).child("Resume"))
       : null;
 
+    const picked = this.sel ? this.selectedLines().length : 0;
+    const selToast = picked
+      ? h_flex().id("selection").absolute().bottom(10).left(16).h(28).px(10).gap(10).items_center().rounded(8)
+        .border_1().border_color(this.copied ? t.done : t.accent).bg(t.raised).shadow_lg().text_size(11.5).text_color(t.foreground)
+        .child(this.copied ? `Copied ${picked} line${picked === 1 ? "" : "s"}` : `${picked} line${picked === 1 ? "" : "s"} selected`)
+        .child(div().id("sel-copy").text_color(t.accent).cursor_pointer().tooltip("Copy to the clipboard (⌘C)").on_click((_e, cx) => this.copySelection(cx)).child("Copy"))
+        .child(div().id("sel-clear").text_color(t.dim).cursor_pointer().tooltip("Clear the selection (Esc)").on_click((_e, cx) => { this.sel = null; this.input.focus(); cx.notify(); }).child("✕"))
+      : null;
+
     return v_flex().id("serial").track_focus(this.handle).key_context("Serial")
       .on_key_down((e, cx) => this.key(e, cx))
       .size_full().min_h(0).bg(t.background).text_color(t.foreground).text_size(12.5)
@@ -519,6 +590,7 @@ export default class Serial extends View {
         .when(Boolean(orphanToast), (el) => el.child(orphanToast))
         .when(Boolean(noticeToast) && !orphanToast, (el) => el.child(noticeToast))
         .when(Boolean(pausedToast), (el) => el.child(pausedToast))
+        .when(Boolean(selToast), (el) => el.child(selToast))
         .when(!this.follow && !this.paused && lines.length > 0, (el) => el.child(h_flex().id("latest").absolute().bottom(10).left_1_2().h(28).px(12).gap(6)
           .items_center().rounded(14).border_1().border_color(t.accent).bg(t.raised).shadow_lg().cursor_pointer()
           .text_size(11.5).text_color(t.foreground).hover((s) => s.bg(t.selected))

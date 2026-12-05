@@ -206,6 +206,8 @@ the system Python: `/usr/bin/python3 -m pip install --user pyserial`.
 - **The log:** time of each line (ms), **Hex** view, **Pause** (data keeps arriving and
   recording), **Clear**, **Filter**, errors in red and warnings in amber. It keeps the
   last 1,500 lines.
+- **Copy:** drag over lines to select them (Shift+click extends), then ⌘C or **Copy**.
+  Lines are copied as shown, with the time and hex when those are on; Esc clears.
 - **Send:** Enter sends, Up/Down walk the history, line ending LF, CR, CRLF or none,
   and **Hex** to send raw bytes (`01 03 00 00 00 0A`).
 - **Record** is off by default: nothing goes to disk until you press it. It saves
