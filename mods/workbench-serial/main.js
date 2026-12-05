@@ -322,8 +322,8 @@ export default class Serial extends View {
     return lines[Math.max(0, Math.min(lines.length - 1, i))].n;
   }
 
-  // A plain click selects nothing and keeps following; a selection starts only when the
-  // pointer is dragged onto another line, on a double-click (one line) or a Shift+click.
+  // A plain click selects nothing and keeps following; a selection starts when the pointer
+  // is dragged (even along a single line), on a double-click (one line) or a Shift+click.
   selectDown(e, cx) {
     if (e.bounds && e.local_position && e.local_position.x > e.bounds.width - 14) return;  // the scrollbar
     const n = this.rowAt(e);
@@ -332,6 +332,7 @@ export default class Serial extends View {
     else if (e.click_count === 2) this.select({ a: n, b: n }, cx);
     else {
       this.anchor = n;  // a drag from here may become a selection
+      this.pressAt = e.position;
       if (this.sel) this.clearSelection(cx);
     }
   }
@@ -343,7 +344,8 @@ export default class Serial extends View {
     this.dragH = e.bounds?.height ?? 0;
     const n = this.rowAt(e);
     if (n === null) return;
-    if (!this.sel && n !== this.anchor) this.select({ a: this.anchor, b: n }, cx);
+    const moved = this.pressAt && e.position && Math.hypot(e.position.x - this.pressAt.x, e.position.y - this.pressAt.y) > 4;
+    if (!this.sel && (n !== this.anchor || moved)) this.select({ a: this.anchor, b: n }, cx);
     else if (this.sel && n !== this.sel.b) { this.sel = { a: this.sel.a, b: n }; cx.notify(); }
   }
 
