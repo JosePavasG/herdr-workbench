@@ -14,7 +14,8 @@ computer from one window.
   hex, filters and optional recording.
 - **Files** (`workbench-files`): Herdr's file tree for the focused terminal's folder,
   hiding system and version-control clutter like VS Code (`.git`, `.DS_Store`,
-  `Thumbs.db`, `.localized`…).
+  `Thumbs.db`, `.localized`…). Drag a file or folder onto a chat to paste its path
+  there as a reference.
 - **Go to** (`workbench-picker`): a quick switcher with the same logos, chat names and
   computers as the sidebar.
 - The `workbench` layout (built-in `graphite` in dark mode, `workbench-light` in light mode), plus an optional neutral `workbench-dark` theme.
