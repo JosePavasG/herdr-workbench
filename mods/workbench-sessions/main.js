@@ -1,4 +1,4 @@
-// Adapted from the Herdr Agents mod: task titles, active descendants and a history of closed chats.
+// Adapted from the Herdr Agents mod: task titles and active descendants.
 
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
@@ -123,20 +123,6 @@ function accounts() {
 const isAntigravity = (program) => /antigravity|agy/i.test(`${program?.key ?? ""} ${program?.name ?? ""}`);
 const machineOf = (address) => (address.includes("/") ? address.split("/")[0] : null);
 
-// Sessions is a history: a Claude or Antigravity chat whose tab closes (the tab's X,
-// End session, /exit) stays in its space's group, dimmed, until removed; a click
-// resumes it in a new tab of that space, on its machine. While it runs, its chat id
-// comes from the agent's own records:
-// - Claude: ~/.claude/sessions/<pid>.json (sessionId), resumed with `claude --resume`.
-// - Antigravity: ~/.gemini/antigravity-cli/cache/last_conversations.json (the last
-//   chat per folder), resumed with `agy-<account> --conversation`, the account that
-//   was active on that machine (see accounts()).
-const CLOSED_MAX = 50;
-const TRACK_MS = 5000;
-const LOOKUP_MS = 60000;
-// A chat reopened from the history stays there, hidden, until its new tab is seen
-// running it (then the live row takes over); if that never happens, it shows again.
-const REOPEN_HIDE_MS = 30000;
 
 // Claude keeps its own name for a conversation (`/rename`, listed by `claude --resume`).
 const isClaude = (program) => program?.key === "claude";
@@ -145,11 +131,11 @@ const isClaude = (program) => program?.key === "claude";
 // `claude --resume` always agree: `/rename` sets Claude's title, and the tab is
 // left unnamed so it follows that title. Other programs rename just the tab.
 // target: { address, tab, title, claude }.
-// Ending an agent asks first. A Claude stays in Sessions' history to resume.
+// Ending an agent asks first. Its chat can be found again with the agent's --resume.
 function confirmEnd(title, claude, command) {
   openOverlay({ mod: "confirm", kind: "dialog", width: 400, height: 180, props: {
     title: `End “${title || "session"}”?`,
-    detail: claude ? "It stops. The chat stays in Sessions: click it there to resume it." : "The agent stops and its tab closes.",
+    detail: claude ? "It stops and its tab closes. Find the chat again with --resume." : "The agent stops and its tab closes.",
     command,
   } });
 }
@@ -162,7 +148,7 @@ function renameSession(target) {
 export default class Agents extends View {
   init(_props, cx) {
     if (props()?.renamePrompt) return this.initRename(cx);
-    if (props()?.sortMenu || props()?.rowMenu || props()?.accountMenu || props()?.closedMenu) return;
+    if (props()?.sortMenu || props()?.rowMenu || props()?.accountMenu) return;
     this.folded = new Set();
     this.expandedIdle = new Set();
     // Each agent's last state and when it changed (ms), kept across restarts.
@@ -181,10 +167,9 @@ export default class Agents extends View {
       cx.spawn(async (cx) => { await loadConfig(); cx.notify(); });
       cx.timer.every(30000, (cx) => cx.spawn(async (cx) => { await loadConfig(); cx.notify(); }));
     }
-    try { this.known = JSON.parse(localStorage.getItem("claude.known") ?? "{}") ?? {}; } catch { this.known = {}; }
-    try { this.closed = JSON.parse(localStorage.getItem("claude.closed") ?? "[]") ?? []; } catch { this.closed = []; }
-    this.checking = new Set();
-    if (!checking()) cx.timer.every(TRACK_MS, (cx) => this.trackClaude(cx));
+    // The history of closed chats is gone: drop what it saved.
+    localStorage.removeItem("claude.known");
+    localStorage.removeItem("claude.closed");
     if (!checking()) {
       this.readAccounts(cx);
       cx.timer.every(30000, (cx) => this.readAccounts(cx));
@@ -281,171 +266,6 @@ export default class Agents extends View {
     });
   }
 
-  saveClaude() {
-    localStorage.setItem("claude.known", JSON.stringify(this.known));
-    localStorage.setItem("claude.closed", JSON.stringify(this.closed));
-  }
-
-  // Remembers each running Claude's session; one that is gone for good moves to Closed.
-  trackClaude(cx) {
-    const live = agents().filter((a) => (isClaude(a.program) || isAntigravity(a.program)) && a.pane);
-    const now = Date.now();
-    for (const a of live) {
-      const k = this.known[a.address] ?? (this.known[a.address] = { machine: machineOf(a.address), kind: isClaude(a.program) ? "claude" : "agy" });
-      if (k.kind === "agy" && agyAccounts().length) k.account = this.agyActive[k.machine ?? ""] ?? k.account;
-      k.space = a.space;
-      k.spaceName = a.space_name;
-      const name = clean(a.title);
-      const tail = a.address.split("/").pop();
-      if (name && name !== a.program?.name && name !== "Claude Code" && name !== tail && name !== a.address) k.name = name;
-      // Antigravity sets no title: a tab name someone gave (not a launcher's) is its name.
-      else if (a.tab_name && !isLauncherName(a.tab_name) && !/^\d+$/.test(a.tab_name)) k.name = a.tab_name;
-      // Antigravity names its chat only after the first message: look often.
-      if (!this.checking.has(a.address) && now - (k.looked ?? 0) > (k.kind === "agy" ? TRACK_MS : LOOKUP_MS)) this.lookupClaude(a.address, cx);
-    }
-    const ids = new Set(live.map((a) => a.address));
-    for (const addr of Object.keys(this.known)) {
-      if (!ids.has(addr) && !this.checking.has(addr)) this.confirmGone(addr, cx);
-    }
-  }
-
-  async lookupClaude(addr, cx) {
-    this.checking.add(addr);
-    try {
-      const r = await hc(["get", addr]);
-      const term = r.code === 0 ? JSON.parse(r.stdout) : null;
-      const pid = term?.foreground?.pid;
-      const k = this.known[addr];
-      if (k?.kind === "agy" && term) {
-        const cwd = term.foreground?.cwd ?? term.cwd;
-        const path = ".gemini/antigravity-cli/cache/last_conversations.json";
-        const text = await readTextFile(k.machine ? path : `${home()}/${path}`, k.machine ? { on: k.machine } : undefined);
-        const mapped = text ? JSON.parse(text)?.[cwd] ?? null : null;
-        // The folder's entry still names the previous chat until this one sends its
-        // first message: remember it, and take only a chat that differs from it.
-        if (k.before === undefined) k.before = mapped;
-        // A resumed chat names its id on the command line: agy's own argv on macOS,
-        // inside PowerShell's -Command string on Windows.
-        const command = JSON.stringify([term.foreground?.argv ?? [], term.argv ?? []]);
-        const resumed = command.match(/--(?:conversation|resume)\W+([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i)?.[1] ?? null;
-        const id = mapped && mapped !== k.before ? mapped : resumed;
-        if (id) {
-          k.id = id;
-          this.closed = this.closed.filter((c) => c.id !== id);
-          k.cwd = cwd;
-          k.looked = Date.now();
-          this.saveClaude();
-        }
-      } else if (pid && k) {
-        const path = k.machine ? `.claude/sessions/${pid}.json` : `${home()}/.claude/sessions/${pid}.json`;
-        const text = await readTextFile(path, k.machine ? { on: k.machine } : undefined);
-        const info = text ? JSON.parse(text) : null;
-        if (info?.sessionId) {
-          k.id = info.sessionId;
-          this.closed = this.closed.filter((c) => c.id !== info.sessionId);
-          k.cwd = info.cwd ?? k.cwd;
-          if (info.name) k.name = info.name;
-          // Not before Claude has written it (a trust dialog first): try again next tick.
-          k.looked = Date.now();
-          this.saveClaude();
-        }
-      }
-    } catch {}
-    this.checking.delete(addr);
-  }
-
-  // Gone from the list is not enough (a machine away, the app starting): only a
-  // terminal hc no longer has, or one that finished, counts as closed.
-  async confirmGone(addr, cx) {
-    this.checking.add(addr);
-    try {
-      const r = await hc(["get", addr]);
-      let gone = false;
-      if (r.code === 0) gone = JSON.parse(r.stdout)?.state !== "live";
-      else gone = /not_found/.test(r.stdout + r.stderr);
-      if (gone) {
-        const k = this.known[addr];
-        delete this.known[addr];
-        if (k?.id) {
-          const kind = k.kind ?? "claude";
-          const fallback = kind === "claude" ? "Claude" : `Antigravity${k.account ? ` · ${k.account}` : ""}`;
-          this.closed = [{ id: k.id, kind, account: k.account, name: k.name || fallback, cwd: k.cwd, machine: k.machine, space: k.space, spaceName: k.spaceName, at: Date.now() },
-            ...this.closed.filter((c) => c.id !== k.id)].slice(0, CLOSED_MAX);
-        }
-        this.saveClaude();
-        cx.notify();
-      }
-    } catch {}
-    this.checking.delete(addr);
-  }
-
-  reopen(c, cx) {
-    const sameMachine = (s) => (s.machine ?? null) === (c.machine ?? null);
-    const space = spaces().find((s) => s.id === c.space) ?? spaces().find((s) => sameMachine(s) && s.name === c.spaceName) ?? spaces().find(sameMachine);
-    if (!space) {
-      notify({ title: "Can't reopen the session", body: c.machine ? `${c.machine} has no open space (is it connected?).` : "No space to open it in.", level: "error" });
-      return;
-    }
-    const agy = c.kind === "agy";
-    const argv = agy
-      ? [c.account ? `agy-${c.account}` : "agy", "--dangerously-skip-permissions", "--conversation", c.id]
-      : ["claude", "--dangerously-skip-permissions", "--resume", c.id];
-    // Claude retitles its tab itself; Antigravity's tab keeps the chat's name.
-    const custom = agy && c.name && !c.name.startsWith("Antigravity");
-    const name = custom ? c.name : agy ? (c.account ? `Antigravity · ${c.account}` : "Antigravity") : "Claude";
-    run("tab.new", { space: space.id, name, argv, ...(c.cwd ? { folder: c.cwd } : {}) });
-    c.reopened = Date.now();
-    this.saveClaude();
-    cx.notify();
-  }
-
-  forget(c, cx) {
-    this.closed = this.closed.filter((x) => x.id !== c.id);
-    this.saveClaude();
-    cx.notify();
-  }
-
-  // History rows to show: closed chats matching the account filter and search.
-  closedShown(account) {
-    const accountOf = (c) => (c.kind === "agy" ? `agy-${c.account}` : "claude");
-    const now = Date.now();
-    const where = shared("agents.machine") ?? "all";
-    return this.closed.filter((c) => !(c.reopened && now - c.reopened < REOPEN_HIDE_MS))
-      .filter((c) => where === "all" || (c.machine ?? "") === where)
-      .filter((c) => account === "all" || accountOf(c) === account).filter((c) => !this.filter
-      || [c.name, c.spaceName, c.machine ?? "This computer"].filter(Boolean).join(" ").toLowerCase().includes(this.filter));
-  }
-
-  closedRow(c, t, now) {
-    return h_flex().id(`closed-${c.id}`).px(8).h(44).flex_none().rounded(8).items_center().gap(9)
-      .cursor_pointer().hover((s) => s.bg(t.hover))
-      .on_hover((on, cx) => { if (on) this.hoveredClosed = c.id; else if (this.hoveredClosed === c.id) this.hoveredClosed = null; cx.notify(); })
-      .on_click((_e, cx) => this.reopen(c, cx))
-      .on_mouse_down("right", () => openOverlay({ mod: "workbench-sessions", kind: "popup", width: 210, height: 100, props: { closedMenu: c } }))
-      .child(image(c.kind === "agy" ? "icons/antigravity.svg" : "icons/claude.svg").size(16).flex_none().opacity(0.4))
-      .child(v_flex().flex_1().min_w(0).tooltip(`Closed · click to resume “${c.name}”`)
-        .child(div().truncate().text_color(t.dim).child(c.name))
-        .child(div().truncate().text_size(10.5).text_color(t.dim)
-          .child([c.kind === "agy" && c.account ? c.account : null, c.machine ?? "This computer", `closed ${duration(now - c.at)} ago`].filter(Boolean).join(" · "))))
-      .when(this.hoveredClosed === c.id, (el) => el.child(div().id(`forget-${c.id}`).flex_none().p(2).rounded(4).text_color(t.dim)
-        .hover((s) => s.bg(t.raised).text_color(t.foreground))
-        .tooltip("Remove from history")
-        .on_click((_e, cx) => { cx.stop_propagation(); this.forget(c, cx); })
-        .child(svg("mods/workspace-chrome/x.svg").size(12))));
-  }
-
-  closedMenu(t, c) {
-    const items = [
-      ["Resume", "terminal", () => setShared("agents.resume", c.id)],
-      ["Remove from history", "x", () => setShared("agents.forget", c.id), true],
-    ];
-    return v_flex().w_full().p(5).bg(t.popover).text_size(12.8)
-      .children(items.map(([label, icon, action, danger]) => h_flex().id(`cm-${label}`).h(31).px(8).gap(9).rounded(7).items_center()
-        .text_color(danger ? t.ansi1 : t.foreground).hover((el) => el.bg(t.hover))
-        .on_click(() => { closeOverlay(props().overlay); action(); })
-        .child(svg(`mods/workspace-chrome/${icon}.svg`).size(14).flex_none().text_color(danger ? t.ansi1 : t.muted))
-        .child(div().flex_1().child(label))));
-  }
 
   accountOf(a) {
     if (isClaude(a.program)) return "claude";
@@ -683,15 +503,6 @@ export default class Agents extends View {
     if (props()?.renamePrompt) return this.renamePrompt(t);
     if (props()?.sortMenu) return this.sortMenu(t);
     if (props()?.accountMenu) return this.accountMenu(t);
-    if (props()?.closedMenu) return this.closedMenu(t, props().closedMenu);
-    // The history menu (another instance) asks this one to resume or forget.
-    for (const [key, act] of [["agents.resume", "reopen"], ["agents.forget", "forget"]]) {
-      const id = shared(key);
-      if (!id) continue;
-      setShared(key, null);
-      const c = this.closed.find((x) => x.id === id);
-      if (c) cx.timer.after(0, (cx) => this[act](c, cx));
-    }
     if (props()?.rowMenu) return this.rowMenu(t, props().rowMenu);
     const collapsed = narrow();
     const open = collapsed || !this.sectionFolded;
@@ -827,7 +638,7 @@ export default class Agents extends View {
       const name = terminalNames.get(a.address) || more || a.program?.name || a.space_name || a.address;
       const context = [];
       if ((byPriority || isPinned) && a.space_name && a.space_name !== "~" && a.space_name !== name) context.push(a.space_name);
-      // Which Antigravity account, as the closed rows say it.
+      // Which Antigravity account.
       const acct = this.accountOf(a);
       if (acct?.startsWith("agy-")) context.push(acct.slice(4));
       context.push(machine || "This computer");
@@ -874,14 +685,6 @@ export default class Agents extends View {
       if (groups.at(-1)?.id === id) groups.at(-1).members.push(a);
       else groups.push({ id, label: byPriority ? SECTION[r] : a.space_name || "", status: byPriority ? SECTION_STATUS[r] : null, members: [a] });
     }
-    // History: grouped by space, each closed chat goes after its space's live ones;
-    // sorted by priority, they share a "Closed" section at the end.
-    for (const c of this.closedShown(account)) {
-      const id = byPriority ? "closed" : `sp-${c.space}`;
-      let g = groups.find((x) => x.id === id) ?? (!byPriority && groups.find((x) => x.id.startsWith("sp-") && x.label === c.spaceName));
-      if (!g) groups.push(g = { id, label: byPriority ? "Closed" : c.spaceName || "", status: null, members: [] });
-      (g.closed ??= []).push(c);
-    }
 
     // A group's header; it folds the group. Folded, it says how many and the most urgent state.
     const header = (g) => {
@@ -904,7 +707,7 @@ export default class Agents extends View {
           cx.notify();
         })
         .child(div().truncate().text_color(t[g.status] ?? t.dim).child(g.label))
-        .when(byPriority || !open, (el) => el.child(div().text_color(t.dim).child(String(g.members.length + (g.closed?.length ?? 0)))))
+        .when(byPriority || !open, (el) => el.child(div().text_color(t.dim).child(String(g.members.length))))
         .child(div().flex_1())
         .when(!open, (el) => el
           .when(!byPriority && top && top !== "idle", (el) => el.child(this.status(t, { status: top }, true)))
@@ -912,7 +715,7 @@ export default class Agents extends View {
     };
     const rows = collapsed
       ? list.flatMap(withKids)
-      : groups.flatMap((g) => [header(g), ...(this.folded.has(g.id) ? [] : [...g.members.flatMap(withKids), ...(g.closed ?? []).map((c) => this.closedRow(c, t, now))])]);
+      : groups.flatMap((g) => [header(g), ...(this.folded.has(g.id) ? [] : g.members.flatMap(withKids))]);
 
     return v_flex()
       .size_full()
@@ -965,9 +768,9 @@ export default class Agents extends View {
           .tooltip(`Filter: ${accounts().find((x) => x.id === account)?.label ?? "All sessions"} · ${where === "all" ? "all computers" : where || "this computer"}`)
           .on_click((_e, cx) => { cx.stop_propagation(); openOverlay({ mod: "workbench-sessions", kind: "popup", width: 220, height: 330, props: { accountMenu: true } }); })
           .child(svg("mods/workbench-sessions/filter.svg").size(13)))))
-      .when(open && !collapsed && list.length === 0 && !this.closedShown(account).length && (Boolean(this.filter) || account !== "all" || where !== "all"), (el) =>
+      .when(open && !collapsed && list.length === 0 && (Boolean(this.filter) || account !== "all" || where !== "all"), (el) =>
         el.child(div().px(16).py(12).text_size(12).text_color(t.muted).child(this.filter ? `No sessions match “${this.filter}”` : "No sessions for this filter")))
-      .when(open && list.length === 0 && !this.closed.length && !collapsed && !this.filter && account === "all" && where === "all", (el) =>
+      .when(open && list.length === 0 && !collapsed && !this.filter && account === "all" && where === "all", (el) =>
         el.child(div().px(12).text_size(12).text_color(t.dim).child("No sessions yet. Agent sessions show up here when they report their status. Older versions and agents inside tmux may not.")),
       )
       .when(open, (el) => el.child(v_flex().id("ag-list").flex_1().min_h(0).px(collapsed ? 0 : 8).overflow_y_scrollbar().mode("always").children(rows)))

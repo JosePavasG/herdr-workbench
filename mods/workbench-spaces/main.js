@@ -61,9 +61,10 @@ const COMPUTERS = {
 // refuses. The agent is resolved to an absolute `.exe` or `.cmd` on PATH only
 // (`where $PATH:name` skips the project folder) and a `.cmd` runs via `cmd /d /c`.
 // Personal settings live outside the repository, in <app-home>/workbench.json (see
-// README): pinned spaces, the space shown at startup, Parsec peers and Antigravity
-// accounts. Missing or unreadable, the defaults below apply. Re-read every 30 s.
-const CONFIG_DEFAULTS = { startupSpace: null, pinnedSpaces: [], parsecPeers: {}, antigravityAccounts: [] };
+// README): pinned spaces, the space shown at startup, Parsec peers, Antigravity
+// accounts and the folder AI launchers open in. Missing or unreadable, the defaults
+// below apply. Re-read every 30 s.
+const CONFIG_DEFAULTS = { startupSpace: null, pinnedSpaces: [], parsecPeers: {}, antigravityAccounts: [], agentFolders: {} };
 let CONFIG = CONFIG_DEFAULTS;
 async function loadConfig() {
   try {
@@ -81,6 +82,15 @@ async function loadConfig() {
 const PIN_RETRY_MS = 15000;
 const PIN_CONFIRM_MS = 6000;
 const AGY_ICON = "icons/antigravity.svg";
+// The folder an AI launcher starts in: CONFIG.agentFolders by Herdr machine name, "local"
+// for this computer, e.g. { "local": "~/Documents", "office-pc": "C:\\Users\\me\\Documents" }.
+// A leading ~ means this computer's home (Windows doesn't expand it remotely, so give a
+// remote machine its full path). None set: the folder Herdr would pick.
+function agentFolder(machine) {
+  const folder = CONFIG.agentFolders?.[machine ?? "local"];
+  if (!folder) return null;
+  return !machine && /^~(\/|$)/.test(folder) ? home() + folder.slice(1) : folder;
+}
 // The rows are right-aligned: the remote-only screen button goes first, so the
 // shell and AI buttons line up across local and remote spaces. One Antigravity
 // button per account in CONFIG.antigravityAccounts (`agy-<account>`), else plain agy.
@@ -570,10 +580,12 @@ export default class Spaces extends View {
             return;
           }
           if (!l.argv) return run("tab.new", { space: w.id });
-          if (w.machine || window()?.platform !== "windows") return run("tab.new", { space: w.id, name, argv: l.argv });
+          const folder = agentFolder(w.machine);
+          const where = folder ? { folder } : {};
+          if (w.machine || window()?.platform !== "windows") return run("tab.new", { space: w.id, name, argv: l.argv, ...where });
           cx.spawn(async () => {
             const argv = await windowsArgv(l.argv);
-            if (argv) run("tab.new", { space: w.id, name, argv });
+            if (argv) run("tab.new", { space: w.id, name, argv, ...where });
             else notify({ title: `${name} not found`, body: `Install ${l.argv[0]} and make sure it is on PATH.`, level: "error" });
           });
         })

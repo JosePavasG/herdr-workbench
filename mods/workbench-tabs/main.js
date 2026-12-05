@@ -178,11 +178,11 @@ export default class Tabs extends View {
         .when(c.status === "blocked" || c.status === "done", el => el.child(div().size(6).rounded(3).bg(t[c.status])))
         .when(c.active, el => el.child(div().id(`close-${c.id}`).text_color(t.dim).on_mouse_down("left", stop).on_click((_e, cx) => {
           cx.stop_propagation();
-          // An agent's tab asks first; a Claude chat then stays in Sessions to resume.
+          // An agent's tab asks first; its chat can be found again with --resume.
           if (!program?.agent) return run("tab.close", { id: c.id });
           openOverlay({ mod: "confirm", kind: "dialog", width: 400, height: 180, props: {
             title: `End “${name}”?`,
-            detail: isClaude(program) || isAntigravity(program) ? "It stops. The chat stays in Sessions: click it there to resume it." : "The agent stops and its tab closes.",
+            detail: isClaude(program) || isAntigravity(program) ? "It stops and its tab closes. Find the chat again with --resume." : "The agent stops and its tab closes.",
             command: { name: "tab.close", args: { id: c.id, confirmed: true } },
           } });
         }).child(svg("mods/pane/close.svg").size(12))));

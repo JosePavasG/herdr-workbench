@@ -67,7 +67,8 @@ by default). The file is optional; every key is too. The mods re-read it every 3
     { "name": "my-pc", "machine": "office-pc", "folder": "C:\\Users\\me", "tabs": [{ "name": "PowerShell" }] }
   ],
   "parsecPeers": { "office-pc": "<parsec-peer-id>" },
-  "antigravityAccounts": ["work", "home"]
+  "antigravityAccounts": ["work", "home"],
+  "agentFolders": { "local": "~/Documents", "office-pc": "C:\\Users\\me\\Documents" }
 }
 ```
 
@@ -77,6 +78,7 @@ by default). The file is optional; every key is too. The mods re-read it every 3
 | `pinnedSpaces` | Spaces that come back by themselves, with their tabs, when they are closed (Herdr deletes a space with its last tab). `machine` is a Herdr machine name, or `null` for this computer; a remote one is restored only while it is connected. Keep agents out of these tabs: one would start a new chat each time the space comes back. |
 | `parsecPeers` | Herdr machine name → Parsec peer ID (Parsec > Computers, hover the card). Remote spaces get a screen button that opens Parsec on that machine; without a peer it just opens Parsec. |
 | `antigravityAccounts` | One Antigravity launcher, usage row and filter per account (see [Antigravity accounts](#antigravity-accounts)). Empty or missing: a single plain `agy`. |
+| `agentFolders` | The folder AI launchers (space row buttons and the New menu) start in, by Herdr machine name, `"local"` for this computer: `{ "local": "~/Documents", "office-pc": "C:\\Users\\me\\Documents" }`. `~` works only for this computer; give a remote Windows machine its full path. Missing: Herdr's usual folder. |
 
 ## Spaces
 
@@ -118,10 +120,9 @@ the [recipe](mods/workbench-spaces/RECIPE.md) for details and file/command acces
 Every agent chat, grouped by space. A row shows the chat's own name (Claude's title, or
 the name you gave it), its computer, its Antigravity account and how long ago it changed.
 
-- **History.** A Claude or Antigravity chat whose tab closes (the tab's ×, End session,
-  `/exit`) stays in its space's group, dimmed, with when it closed. Click it to resume it
-  in a new tab on its computer (`claude --resume <id>`, `agy[-<account>] --conversation
-  <id>`). Hover and click ×, or right-click, to remove it. Ending an agent's tab asks first.
+- **Closing.** Closing an agent's tab (its × or End session) asks first, then ends the
+  chat; it leaves Sessions. Find it again with the agent's own resume list
+  (`claude --resume`, `agy --resume`).
 - **Menu.** Right-click or double-click a session: Open, Rename, Pin to the top, End session.
 - **Rename.** For Claude and Antigravity, renaming sends `/rename` to the agent, so the
   tab, Sessions and the agent's own resume list show the same name. The agent must be

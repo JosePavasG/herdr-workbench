@@ -1,6 +1,16 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { theme, spaces, panes, knownAgents, run, openOverlay, closeOverlay, props, window, keys, shared, setShared } from "herdr";
+import { theme, spaces, panes, knownAgents, run, openOverlay, closeOverlay, props, window, keys, shared, setShared, readTextFile, appHome, home } from "herdr";
+
+// Agents start in workbench.json's agentFolders for their machine, as workbench-spaces'
+// launchers do ("local" = this computer; a leading ~ is this computer's home).
+async function agentFolder(machine) {
+  try {
+    const folder = JSON.parse(await readTextFile(`${appHome()}/workbench.json`) ?? "{}")?.agentFolders?.[machine ?? "local"];
+    if (!folder) return null;
+    return !machine && /^~(\/|$)/.test(folder) ? home() + folder.slice(1) : folder;
+  } catch { return null; }
+}
 
 // The last agents each machine reported, shown at once while knownAgents() checks again.
 const KNOWN = "new-menu.agents";
@@ -29,6 +39,8 @@ export default class NewMenu extends View {
     this.agents = shared(KNOWN)?.[where] ?? [];
     this.handle = cx.focus_handle();
     this.handle.focus();
+    this.folder = null;
+    agentFolder(machine).then(f => { this.folder = f; });
     cx.spawn(async cx => {
       try {
         this.agents = await knownAgents({ on: machine });
@@ -59,14 +71,14 @@ export default class NewMenu extends View {
         const agent = /^[1-9]$/.test(e.key) ? installed[Number(e.key) - 1] : null;
         if (!agent) return;
         closeOverlay(props().overlay);
-        run("tab.new", { name: agent.name, space: space?.id, argv: agent.run });
+        run("tab.new", { name: agent.name, space: space?.id, argv: agent.run, ...(this.folder ? { folder: this.folder } : {}) });
       })
       .child(this.row("terminal", svg("icons/shell.svg").size(14), "Terminal", () => run("tab.new", { space: space?.id }), shortcut("tab.new")))
       .child(this.row("serial-terminal", svg("mods/workbench-new-menu/serial.svg").size(14), "Serial Terminal", () => run("workbench-tabs.serial"), serialAvailable ? "" : "local only", serialAvailable))
       .child(div().px(9).pt(8).pb(4).text_size(11).text_color(t.dim).child("Start an agent"))
       .child(v_flex().flex_1().min_h(0).overflow_y_scrollbar()
         .children(choices.map((a, i) => this.row(a.key, a.tint ? svg(a.icon).size(14).text_color(t.foreground) : image(a.icon).size(14), a.name,
-          () => run("tab.new", { name: a.name, space: space?.id, argv: a.run }), a.installed ? (i < 9 ? String(i + 1) : "") : "not installed", a.installed)))
+          () => run("tab.new", { name: a.name, space: space?.id, argv: a.run, ...(this.folder ? { folder: this.folder } : {}) }), a.installed ? (i < 9 ? String(i + 1) : "") : "not installed", a.installed)))
         .when(this.failed || this.agents.length === 0, el => el.child(div().px(9).py(6).text_color(t.dim).child(this.failed ? "Could not check installed agents" : "Checking installed agents…"))))
       .child(div().h(1).mx(4).my(5).bg(t.border))
       .child(this.row("space", div().w(14).child("+"), "New space", () => run("space.new"), shortcut("space.new")))
