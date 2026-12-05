@@ -5,11 +5,12 @@
 // its PDFs) gives the stage, the rendered sheets and the review notes.
 // The panel follows the chat you're looking at when it uses the skill, else the one
 // that acted last; with several, a row of chips switches between them.
+// Switching to a chat that doesn't use the skill hides the panel; coming back reopens it.
 // Keys: Left/Right change sheet, Enter opens it in the default viewer.
 
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { agents, theme, layout, readTextFile, exec, appHome, checking } from "herdr";
+import { agents, run, theme, layout, readTextFile, exec, appHome, checking } from "herdr";
 
 const POLL_MS = 1500;
 // Herdr shows images only from its own folder: previews are copied here.
@@ -83,6 +84,31 @@ export default class Drawings extends View {
     return list.find((s) => names.includes(s.name)) ?? null;
   }
 
+  // On a change of chat: a chat that doesn't use the skill hides the panel when it
+  // shows Drawings, and coming back to one that does reopens it (only if hidden here).
+  followFocus() {
+    const f = agents().find((a) => a.focused);
+    const key = f?.address ?? null;
+    if (key === this.focusKey) return;
+    this.focusKey = key;
+    this.chosen = null;
+    if (!f) return;
+    const names = [clean(f.title), clean(f.tab_name), clean(f.pane_name)];
+    const uses = this.sessions.some((s) => names.includes(s.name));
+    const panel = find(layout(), "panel");
+    const shown = panel && !panel.hidden && find(layout(), "panel-body")?.active === "drawings";
+    if (!uses && shown) {
+      this.autoHidden = true;
+      run("layout.hide", { id: "panel" });
+    } else if (uses && !shown && this.autoHidden && panel?.hidden) {
+      this.autoHidden = false;
+      run("layout.select", { stack: "panel-body", child: "drawings" });
+      run("layout.show", { id: "panel" });
+    } else if (shown) {
+      this.autoHidden = false;
+    }
+  }
+
   poll(cx) {
     if (!this.ready) return;
     // A poll left hanging (a reload can strand its tasks) must not stop the panel for good.
@@ -91,7 +117,10 @@ export default class Drawings extends View {
     cx.spawn(async (cx) => {
       try {
         const r = await exec("/usr/bin/python3", [`${appHome()}/mods/workbench-drawings/activity.py`]);
-        if (r.code === 0) this.sessions = JSON.parse(r.stdout || "{}").sessions ?? [];
+        if (r.code === 0) {
+          this.sessions = JSON.parse(r.stdout || "{}").sessions ?? [];
+          this.followFocus();
+        }
         this.session = this.choose();
         const folder = this.session?.run ?? null;
         let data = null;

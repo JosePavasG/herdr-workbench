@@ -212,8 +212,9 @@ Claude chat using the skill is doing, live, with its sheets as they render.
 - **Only chats that use the skill.** A chat counts once it has used the skill (the
   Skill tool, a file read from `skills/technical-drawings/`, or one of its scripts run).
   Other chats never appear.
-- **The chat you're looking at.** If it doesn't use the skill, the panel says so and
-  lists the chats that do; a chip opens one (click it again to follow focus). From a
+- **The chat you're looking at.** Switching to a chat that doesn't use the skill hides
+  the panel, and going back to one that does reopens it. Opened by hand there, it lists
+  the chats that use the skill; a chip opens one (click it again to follow focus). From a
   plain terminal, it shows the chat that acted last.
 - **What it's doing:** its latest step on top and the recent ones below (commands,
   files written, sheets checked, its messages), with working or idle.
