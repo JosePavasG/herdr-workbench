@@ -72,6 +72,8 @@ export default class Serial extends View {
 
     this.input = InputState.new({ placeholder: "Send to the device…  (Enter)" });
     this.input.on("submit", (_e, cx) => this.send(cx));
+    this.input.on("change", (_e, cx) => { this.draft = this.input.value(); cx.notify(); });
+    this.draft = "";
     this.search = InputState.new({ placeholder: "Filter" });
     this.search.on("change", (_e, cx) => { this.filter = this.search.value().trim().toLowerCase(); cx.notify(); });
     this.baudInput = InputState.new({ placeholder: "Custom baud" });
@@ -230,8 +232,8 @@ export default class Serial extends View {
 
   send(cx) {
     const text = this.input.value();
-    if (!text && !this.prefs.ending) return;
-    if (!this.state?.connected) return;
+    // Nothing typed, nothing sent (not even the line ending).
+    if (!text.trim() || !this.state?.connected) return;
     this.command("send", { text, ending: this.prefs.ending, hex: this.prefs.sendHex });
     if (text) {
       const h = [text, ...this.prefs.history.filter((x) => x !== text)].slice(0, HISTORY_MAX);
@@ -239,6 +241,7 @@ export default class Serial extends View {
     }
     this.histIndex = -1;
     this.input.set_value("");
+    this.draft = "";
     cx.notify();
   }
 
@@ -441,14 +444,17 @@ export default class Serial extends View {
       .child(div().text_size(13).text_color(t.muted).child(!this.pyserial ? "pyserial is missing" : active ? "Waiting for data…" : this.ports.length ? "Choose a port and Connect" : "Plug in a board"))
       .child(div().text_size(11.5).child(!this.pyserial ? `Install it: ${PY} -m pip install --user pyserial` : active ? "Lines appear here as the device sends them." : "Ports refresh by themselves. Most boards use 115200 baud."));
 
+    const canSend = connected && this.draft.trim().length > 0;
     const sendBar = h_flex().px(12).py(8).gap(8).items_center().flex_none().border_t_1().border_color(t.border)
       .child(h_flex().flex_1().h(32).px(10).items_center().rounded(8).border_1().border_color(connected ? t.accent : t.border).bg(t.background)
         .child(Input.new(this.input).flex_1().h_full().font_family(mono).text_size(12.5).text_color(t.foreground)))
       .child(segmented("ending", ENDINGS, p.ending, (v) => this.setPref("ending", v)))
       .child(chip("send-hex", "Hex", p.sendHex, (_e, cx) => { this.setPref("sendHex", !p.sendHex); cx.notify(); }, "Send hex bytes, e.g. 01 03 00 00 00 0A"))
-      .child(h_flex().id("send").h(32).px(14).items_center().rounded(8).cursor_pointer().text_size(12).font_semibold()
-        .bg(connected ? t.accent : t.raised).text_color(connected ? t.background : t.dim)
-        .on_click((_e, cx) => this.send(cx)).child("Send"));
+      .child(h_flex().id("send").h(32).px(14).items_center().rounded(8).text_size(12).font_semibold()
+        .bg(canSend ? t.accent : t.raised).text_color(canSend ? t.background : t.dim)
+        .when(canSend, (el) => el.cursor_pointer().on_click((_e, cx) => this.send(cx)))
+        .tooltip(!connected ? "Connect first" : canSend ? "Send (Enter)" : "Type something to send")
+        .child("Send"));
 
     // Notices float over the log's corner; nothing is inserted, so nothing moves.
     const toast = (id, color, children) => v_flex().id(id).absolute().top(8).right(16).max_w(420).p(10).gap(6).rounded(10)
