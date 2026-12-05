@@ -314,11 +314,22 @@ export default class Serial extends View {
 
   // Line selection: press on a line and drag to pick a range (Shift+click extends it).
   // Rows are matched by their line number, so new data doesn't move the selection.
+  // The scroll handle measures in its own units, which differ from the pointer's when the
+  // interface is zoomed (measured: 1.11x). Convert with the viewport, and take the row
+  // height from the content, rather than assuming ROW_H in pointer pixels.
+  scrollGeometry(boxHeight) {
+    const count = this.shown().length, view = this.scroll.viewport_size().height, content = this.scroll.content_size().height;
+    const k = boxHeight > 0 && view > 0 ? view / boxHeight : 1;
+    const row = count > 0 && content > 0 ? content / count : ROW_H;
+    return { k, row, top: this.scroll.offset().y };
+  }
+
   rowAt(e) {
     const y = e.local_position?.y;
     const lines = this.shown();
     if (y === undefined || !lines.length) return null;
-    const i = Math.floor((y + this.scroll.offset().y) / ROW_H);
+    const g = this.scrollGeometry(e.bounds?.height ?? 0);
+    const i = Math.floor((y * g.k + g.top) / g.row);
     return lines[Math.max(0, Math.min(lines.length - 1, i))].n;
   }
 
@@ -353,11 +364,11 @@ export default class Serial extends View {
   // keep extending it, faster the further the pointer goes.
   dragScroll(cx) {
     if (this.anchor === null || !this.sel || this.dragY === null || !this.dragH) return;
-    const lines = this.shown(), edge = ROW_H;
+    const lines = this.shown(), g = this.scrollGeometry(this.dragH), edge = g.row / g.k;
     const over = this.dragY < edge ? this.dragY - edge : this.dragY > this.dragH - edge ? this.dragY - (this.dragH - edge) : 0;
     if (!over || !lines.length) return;
     const step = Math.sign(over) * (1 + Math.floor(Math.abs(over) / 30));
-    const top = Math.floor(this.scroll.offset().y / ROW_H), rows = Math.floor(this.dragH / ROW_H);
+    const top = Math.floor(g.top / g.row), rows = Math.floor(this.dragH * g.k / g.row);
     const target = Math.max(0, Math.min(lines.length - 1, (step > 0 ? top + rows - 1 : top) + step));
     this.scroll.scroll_to_item(target);
     this.sel = { a: this.sel.a, b: lines[target].n };
