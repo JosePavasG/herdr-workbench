@@ -296,7 +296,11 @@ class Session:
         except Exception as e:  # noqa: BLE001
             msg = str(e).split(": ", 1)[-1] if "could not open port" in str(e) else str(e)
             if first:
-                self.add("sys", f"Can't open {self.settings.get('port')}: {msg}. Retrying…")
+                port = self.settings.get("port")
+                if not os.path.exists(port or ""):
+                    self.add("sys", f"{port} isn't plugged in. It connects as soon as it appears…")
+                else:
+                    self.add("sys", f"Can't open {port}: {msg}. Retrying…")
             self.error = msg
             self.next_try = time.time() + RETRY_S
         self.dirty = True

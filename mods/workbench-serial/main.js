@@ -204,6 +204,7 @@ export default class Serial extends View {
     try {
       const st = JSON.parse(await readTextFile(`${this.dir}/state.json`) ?? "null");
       if (st) this.state = st;
+      if (st && (st.connected || st.reconnecting)) this.connecting = false;
       // live.jsonl only grows: read the lines after the ones already read. When the bridge
       // rewrites it (gen changes: cut back, or Clear), start again from its first line.
       if (st && (st.gen !== this.liveGen || st.seq !== this.liveSeq)) {
@@ -230,7 +231,13 @@ export default class Serial extends View {
 
   async connect(cx) {
     if (!this.prefs.port) { this.picker = "port"; cx.notify(); return; }
+    if (this.connecting) return;
     this.picker = null;
+    // Starting the bridge and opening the port takes about a second: show it at once,
+    // and ignore more clicks until the bridge answers (or 5 s pass).
+    this.connecting = true;
+    cx.timer.after(5000, (cx) => { if (this.connecting) { this.connecting = false; cx.notify(); } });
+    cx.notify();
     await this.ensureBridge();
     this.watch(cx);
     const p = this.prefs;
@@ -548,8 +555,9 @@ export default class Serial extends View {
         .bg(active ? t.raised : t.accent).text_color(active ? t.foreground : t.background)
         .hover((s) => s.opacity(0.9))
         .tooltip(active ? "Close the port" : "Open the port")
+        .when(this.connecting && !active, (el) => el.opacity(0.6))
         .on_click((_e, cx) => { active ? this.disconnect(cx) : this.connect(cx); })
-        .child(trying && !connected ? "Stop waiting" : active ? "Disconnect" : "Connect"))
+        .child(this.connecting && !active ? "Connecting…" : trying && !connected ? "Stop waiting" : active ? "Disconnect" : "Connect"))
       .child(div().flex_1().min_w(0))
       .child(h_flex().w(340).flex_none().gap(6).items_center().justify_end()
         .child(div().size(8).rounded(4).flex_none().bg(statusColor))
