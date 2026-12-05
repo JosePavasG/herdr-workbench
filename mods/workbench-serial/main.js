@@ -513,10 +513,10 @@ export default class Serial extends View {
           const out = [];
           for (let i = range.start; i < range.end; i++) {
             const l = lines[i];
-            out.push(h_flex().id(`l-${l.n}`).px(12).h(ROW_H).gap(10).items_center().font_family(mono).text_size(12)
+            out.push(h_flex().id(`l-${l.n}`).w_full().px(12).h(ROW_H).gap(10).items_center().font_family(mono).text_size(12)
               .when(l.k === "rx" && ERROR_RE.test(l.s), (el) => el.bg(t.ansi1 + "14"))
               .when(l.n >= selLo && l.n <= selHi, (el) => el.bg(t.selected))
-              .when(p.timestamps, (el) => el.child(div().flex_none().w(86).text_color(t.dim).child(stamp(l.t))))
+              .when(p.timestamps, (el) => el.child(div().flex_none().w(100).text_color(t.dim).child(stamp(l.t))))
               .child(div().flex_none().w(12).text_color(l.k === "tx" ? t.accent : t.dim).child(l.k === "tx" ? "→" : l.k === "sys" ? "•" : ""))
               .child(div().flex_1().min_w(0).truncate().text_color(rowColor(l)).child(p.hex && l.k !== "sys" ? (l.h || "") : (l.s || " "))));
           }
@@ -533,7 +533,7 @@ export default class Serial extends View {
     const sendBar = h_flex().px(12).py(8).gap(8).items_center().flex_none().border_t_1().border_color(t.border)
       .child(h_flex().flex_1().h(32).px(10).items_center().rounded(8).border_1().border_color(connected ? t.accent : t.border).bg(t.background)
         .child(Input.new(this.input).flex_1().h_full().font_family(mono).text_size(12.5).text_color(t.foreground)))
-      .child(segmented("ending", ENDINGS, p.ending, (v) => this.setPref("ending", v)))
+      .child(div().id("ending-wrap").flex_none().tooltip("Added after each line you send. Most boards (MicroPython, Arduino) expect LF").child(segmented("ending", ENDINGS, p.ending, (v) => this.setPref("ending", v))))
       .child(chip("send-hex", "Hex", p.sendHex, (_e, cx) => { this.setPref("sendHex", !p.sendHex); cx.notify(); }, "Send hex bytes, e.g. 01 03 00 00 00 0A"))
       .child(h_flex().id("send").h(32).px(14).items_center().rounded(8).text_size(12).font_semibold()
         .bg(canSend ? t.accent : t.raised).text_color(canSend ? t.background : t.dim)
@@ -541,60 +541,55 @@ export default class Serial extends View {
         .tooltip(!connected ? "Connect first" : canSend ? "Send (Enter)" : "Type something to send")
         .child("Send"));
 
-    // Notices float over the log's corner; nothing is inserted, so nothing moves.
-    const toast = (id, color, children) => v_flex().id(id).absolute().top(8).right(16).max_w(420).p(10).gap(6).rounded(10)
-      .border_1().border_color(color).bg(t.raised).shadow_lg().text_size(11.5).text_color(t.foreground).children(children);
-    const orphanToast = this.orphans.length && !this.session
-      ? toast("orphans", t.blocked, [
-        div().child(`${this.orphans.length === 1 ? "A session is" : `${this.orphans.length} sessions are`} still running without a tab: ${this.orphans.map((o) => `${shortPort(o.state.settings?.port)}${o.state.record ? " (recording)" : ""}`).join(", ")}`),
-        h_flex().gap(6).flex_wrap().children(this.orphans.map((o) => chip(`attach-${o.id}`, `Open ${shortPort(o.state.settings?.port)}`, false, (_e, cx) => this.attach(o.id, cx)))),
-      ])
-      : null;
+    // Status bar: a fixed strip under the log for the view state, the selection and notices.
+    // It's always there at the same height, so nothing covers the log or moves it.
+    const link = (id, label, color, action, tip) => div().id(id).flex_none().text_color(color).cursor_pointer()
+      .hover((s) => s.underline()).when(Boolean(tip), (el) => el.tooltip(tip)).on_click(action).child(label);
+    const sep = () => div().w(1).h(14).flex_none().bg(t.border);
+    const plural = (k, word) => `${k} ${word}${k === 1 ? "" : "s"}`;
+    const waiting = this.lines.length && this.frozen ? Math.max(0, (this.lines[this.lines.length - 1]?.n ?? 0) - (this.frozen[this.frozen.length - 1]?.n ?? 0)) : 0;
+    const viewState = this.paused
+      ? [div().flex_none().text_color(t.blocked).child(`Paused · ${waiting ? plural(waiting, "new line") : "nothing new yet"} · still recording`),
+        link("resume", "Resume", t.accent, (_e, cx) => this.togglePause(cx))]
+      : !this.follow && lines.length
+        ? [div().flex_none().text_color(t.blocked).child("Scrolled up"),
+          link("latest", "↓ Latest", t.accent, (_e, cx) => this.jumpToLatest(cx), "Follow new lines again")]
+        : [div().flex_none().text_color(active ? t.done : t.dim).child(active ? "● Live" : "○ Idle")];
+    const picked = this.sel ? this.selectedLines().length : 0;
+    const selection = picked
+      ? [sep(), div().flex_none().text_color(this.copied ? t.done : t.foreground).child(this.copied ? `Copied ${plural(picked, "line")}` : `${plural(picked, "line")} selected`),
+        link("sel-copy", "Copy", t.accent, (_e, cx) => this.copySelection(cx), "Copy to the clipboard (⌘C)"),
+        link("sel-clear", "✕", t.dim, (_e, cx) => { this.sel = null; this.input.focus(); cx.notify(); }, "Clear the selection (Esc)")]
+      : [];
     const n = this.notice;
-    const noticeToast = n
-      ? toast("notice", n.error ? t.ansi1 : t.done, [
-        div().child(n.text),
-        h_flex().gap(6)
-          .child(chip("notice-show", "Show in Finder", false, () => exec("open", ["-R", n.path]).catch(() => {})))
-          .when(Boolean(n.offerDelete), (el) => el.child(chip("notice-delete", "Delete", false, (_e, cx) => {
+    const message = (text, color) => div().min_w(0).truncate().text_color(color).tooltip(text).child(text);
+    const notices = this.orphans.length && !this.session
+      ? [message(`${this.orphans.length === 1 ? "A session is" : `${this.orphans.length} sessions are`} running without a tab: ${this.orphans.map((o) => `${shortPort(o.state.settings?.port)}${o.state.record ? " (recording)" : ""}`).join(", ")}`, t.blocked),
+        ...this.orphans.map((o) => link(`attach-${o.id}`, `Open ${shortPort(o.state.settings?.port)}`, t.accent, (_e, cx) => this.attach(o.id, cx)))]
+      : n
+        ? [message(n.text, n.error ? t.ansi1 : t.done),
+          ...(n.path ? [link("notice-show", "Show in Finder", t.accent, () => exec("open", ["-R", n.path]).catch(() => {}))] : []),
+          ...(n.offerDelete ? [link("notice-delete", "Delete", t.ansi1, (_e, cx) => {
             exec("rm", ["-f", n.path]).catch(() => {});
             this.notice = { text: "Recording deleted" }; cx.notify();
-          }, "Delete this recording to free space", { color: t.ansi1 })))
-          .child(chip("notice-close", "Close", false, (_e, cx) => { this.notice = null; cx.notify(); })),
-      ])
-      : null;
-    const waiting = this.lines.length && this.frozen ? Math.max(0, (this.lines[this.lines.length - 1]?.n ?? 0) - (this.frozen[this.frozen.length - 1]?.n ?? 0)) : 0;
-    const pausedToast = this.paused
-      ? h_flex().id("paused").absolute().bottom(10).right(16).h(26).px(10).gap(8).items_center().rounded(8)
-        .border_1().border_color(t.blocked).bg(t.raised).shadow_lg().text_size(11).text_color(t.foreground)
-        .child(`Paused · ${waiting ? `${waiting} new line${waiting === 1 ? "" : "s"}` : "nothing new yet"} · still recording`)
-        .child(div().id("resume").text_color(t.accent).cursor_pointer().on_click((_e, cx) => this.togglePause(cx)).child("Resume"))
-      : null;
-
-    const picked = this.sel ? this.selectedLines().length : 0;
-    const selToast = picked
-      ? h_flex().id("selection").absolute().bottom(10).left(16).h(28).px(10).gap(10).items_center().rounded(8)
-        .border_1().border_color(this.copied ? t.done : t.accent).bg(t.raised).shadow_lg().text_size(11.5).text_color(t.foreground)
-        .child(this.copied ? `Copied ${picked} line${picked === 1 ? "" : "s"}` : `${picked} line${picked === 1 ? "" : "s"} selected`)
-        .child(div().id("sel-copy").text_color(t.accent).cursor_pointer().tooltip("Copy to the clipboard (⌘C)").on_click((_e, cx) => this.copySelection(cx)).child("Copy"))
-        .child(div().id("sel-clear").text_color(t.dim).cursor_pointer().tooltip("Clear the selection (Esc)").on_click((_e, cx) => { this.sel = null; this.input.focus(); cx.notify(); }).child("✕"))
-      : null;
+          }, "Delete this recording to free space")] : []),
+          link("notice-close", "✕", t.dim, (_e, cx) => { this.notice = null; cx.notify(); }, "Dismiss")]
+        : connected && p.ending === "None"
+          ? [message("No line ending: most boards wait for Enter, choose LF to send it", t.blocked)]
+          : [];
+    const statusBar = h_flex().id("status-bar").h(30).flex_none().px(12).gap(10).items_center()
+      .border_t_1().border_color(t.border).bg(t.chrome).text_size(11.5)
+      .children(viewState).children(selection)
+      .child(div().flex_1().min_w(8))
+      .child(h_flex().min_w(0).flex_shrink(1).gap(10).items_center().justify_end().children(notices));
 
     return v_flex().id("serial").track_focus(this.handle).key_context("Serial")
       .on_key_down((e, cx) => this.key(e, cx))
       .size_full().min_h(0).bg(t.background).text_color(t.foreground).text_size(12.5)
       .child(toolbar)
       .child(tools)
-      .child(div().relative().flex_1().min_h(0).flex().flex_col()
-        .child(log ?? empty)
-        .when(Boolean(orphanToast), (el) => el.child(orphanToast))
-        .when(Boolean(noticeToast) && !orphanToast, (el) => el.child(noticeToast))
-        .when(Boolean(pausedToast), (el) => el.child(pausedToast))
-        .when(Boolean(selToast), (el) => el.child(selToast))
-        .when(!this.follow && !this.paused && lines.length > 0, (el) => el.child(h_flex().id("latest").absolute().bottom(10).left_1_2().h(28).px(12).gap(6)
-          .items_center().rounded(14).border_1().border_color(t.accent).bg(t.raised).shadow_lg().cursor_pointer()
-          .text_size(11.5).text_color(t.foreground).hover((s) => s.bg(t.selected))
-          .tooltip("Follow new lines again").on_click((_e, cx) => this.jumpToLatest(cx)).child("↓ Latest"))))
+      .child(div().relative().flex_1().min_h(0).flex().flex_col().child(log ?? empty))
+      .child(statusBar)
       .child(sendBar);
   }
 }

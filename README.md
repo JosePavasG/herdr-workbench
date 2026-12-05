@@ -208,6 +208,9 @@ the system Python: `/usr/bin/python3 -m pip install --user pyserial`.
   last 1,500 lines.
 - **Copy:** drag over lines to select them (Shift+click extends), then ⌘C or **Copy**.
   Lines are copied as shown, with the time and hex when those are on; Esc clears.
+- **Status bar:** under the log, a fixed strip for Live/Paused/Scrolled up, the selection
+  and notices (recording saved, sessions without a tab, a missing line ending), so
+  nothing floats over the log.
 - **Send:** Enter sends, Up/Down walk the history, line ending LF, CR, CRLF or none,
   and **Hex** to send raw bytes (`01 03 00 00 00 0A`).
 - **Record** is off by default: nothing goes to disk until you press it. It saves
