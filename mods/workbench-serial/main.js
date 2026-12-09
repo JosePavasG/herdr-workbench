@@ -339,7 +339,8 @@ export default class Serial extends View {
     const text = (cx.read_from_clipboard() ?? "").replace(/\r\n?/g, "\n");
     if (!text) return;
     const block = text.replace(/\n+$/, "");
-    if (block.includes("\n")) this.type("\x05" + block + "\x04", cx);
+    // Lines are sent with CR, as a terminal sends Enter (MicroPython then echoes "=== ").
+    if (block.includes("\n")) this.type("\x05" + block.replace(/\n/g, "\r") + "\x04", cx);
     else this.type(block, cx);
   }
 

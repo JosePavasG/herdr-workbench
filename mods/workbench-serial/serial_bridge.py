@@ -50,6 +50,7 @@ LIVE_MAX = 3000   # live.jsonl is cut back to TAIL_MAX lines past this
 LINE_MAX = 600
 FLUSH_S = 0.08  # how often new lines are appended to live.jsonl while data arrives
 HEARTBEAT_S = 30
+IDLE_RESTAMP_S = 0.5  # a line idle this long takes the time of the bytes that continue it
 RETRY_S = 0.7
 ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07")
 SGR = re.compile(r"\x1b\[([0-9;]*)m")
@@ -120,8 +121,10 @@ class LineTerm:
 
     feed(bytes) applies printable text, SGR colours, \b, \t, ESC[K / ESC[2K and the
     cursor moves ESC[nC, ESC[nD and ESC[nG to the current line, and returns the lines
-    a newline finished as (cells, raw, t). A lone \r also ends a line (devices that
-    end lines with CR only); CR LF is one line end. Other escape sequences are dropped.
+    a newline finished as (cells, raw, t). CR LF is one line end. A lone \r returns to
+    the start of the line (a progress counter rewrites itself) once the device has
+    shown it ends lines with \n; until then it ends a line, for devices that use CR
+    only. Other escape sequences are dropped.
     A cell is [char, fg, bold, dim, bg], fg and bg as in segments() ("" = default).
     """
 
@@ -130,6 +133,8 @@ class LineTerm:
         self.style = ["", False, False, ""]
         self.esc = ""
         self.cr = False          # a \r waits to see whether \n follows
+        self.lf = False          # the device ends lines with \n
+        self.last = 0.0          # when the last byte came
         self.clear()
 
     def clear(self) -> None:
@@ -140,20 +145,28 @@ class LineTerm:
 
     def feed(self, data: bytes, now: float) -> list:
         done: list = []
-        if not self.cells and not self.raw:
+        # A line's time is when its first byte came, unless it then sat idle (a prompt
+        # waiting for typing): the time moves to when the line goes on.
+        if not self.cells and not self.raw or now - self.last > IDLE_RESTAMP_S:
             self.t = now
+        self.last = now
         for ch in self.decoder.decode(data):
             if self.cr:
                 self.cr = False
-                done.append(self.commit(now))
-                if ch == "\n":
-                    continue
+                if ch == "\n" or not self.lf:
+                    done.append(self.commit(now))
+                    if ch == "\n":
+                        self.lf = True
+                        continue
+                else:
+                    self.col = 0
             if ch != "\n":
                 self.raw += ch.encode("utf-8", "replace")
             if self.esc:
                 self.escape(ch)
                 continue
             if ch == "\n":
+                self.lf = True
                 done.append(self.commit(now))
             elif ch == "\r":
                 self.cr = True
