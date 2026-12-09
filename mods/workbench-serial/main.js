@@ -7,7 +7,12 @@
 // that doesn't reset the board on connect, a reset button, timestamps, hex view and hex
 // send, filter, error/warning highlight, pause without losing data, send history, line
 // ending choice, and long unattended recordings to a timestamped log file.
-// Keys: Enter sends, Up/Down walk the send history, Escape returns to the send box.
+// Two modes. Terminal (the default, like Pymakr): click the log and type; every key goes
+// to the device as you press it and the device's echo shows it, with the prompt and the
+// cursor on the last line, colours, and the time of each line. ⌘V pastes (a block of
+// several lines goes through MicroPython's paste mode). Lines: a send box, Enter sends
+// the whole line with the chosen ending.
+// Keys (Lines mode): Enter sends, Up/Down walk the send history, Escape returns to the send box.
 // Ctrl+C, Ctrl+D, Ctrl+A, Ctrl+B and Ctrl+E send that control byte, as in a terminal
 // (MicroPython: interrupt, soft reset, raw REPL, normal REPL, paste mode).
 // Commands (keys.json or herdr-app do): workbench-serial.connect, .disconnect, .toggle,
@@ -35,6 +40,12 @@ const CTRL_KEYS = {
   a: "Ctrl+A: raw REPL",
   b: "Ctrl+B: normal REPL",
   e: "Ctrl+E: paste mode (paste a block, then Ctrl+D)",
+};
+// What a terminal sends for the keys that don't type a character.
+const TERM_KEYS = {
+  enter: "\r", backspace: "\x7f", tab: "\t", escape: "\x1b", delete: "\x1b[3~",
+  up: "\x1b[A", down: "\x1b[B", right: "\x1b[C", left: "\x1b[D", home: "\x1b[H", end: "\x1b[F",
+  pageup: "\x1b[5~", pagedown: "\x1b[6~", space: " ",
 };
 const TAIL_MAX = 1500; // lines the view keeps (the bridge keeps the same number)
 const ROW_H = 19;
@@ -64,7 +75,7 @@ export default class Serial extends View {
     try { saved = JSON.parse(localStorage.getItem("prefs") ?? "{}") ?? {}; } catch {}
     this.prefs = {
       port: null, baud: 115200, bytesize: 8, parity: "None", stopbits: 1, flow: "None",
-      ending: "LF", autoscroll: true, timestamps: true, hex: false, sendHex: false, folder: LOG_FOLDER, history: [],
+      mode: "terminal", ending: "LF", autoscroll: true, timestamps: true, hex: false, sendHex: false, folder: LOG_FOLDER, history: [],
       ...saved,
     };
     this.ports = [];
@@ -84,6 +95,8 @@ export default class Serial extends View {
     this.cmdSeq = 0;
     this.orphans = [];
     this.handle = cx.focus_handle();
+    this.term = cx.focus_handle();  // the log in Terminal mode: keys typed there go to the device
+    this.typed = "";
     this.scroll = VirtualListScrollHandle.new();
     this.follow = true; // keep the newest line on screen until the user scrolls up
 
@@ -255,6 +268,7 @@ export default class Serial extends View {
       port: p.port, baud: p.baud, bytesize: p.bytesize, parity: p.parity, stopbits: p.stopbits, flow: p.flow,
       dtr: this.state?.settings?.port ? this.state.dtr : true, rts: this.state?.settings?.port ? this.state.rts : true,
     });
+    if (this.prefs.mode === "terminal") this.term.focus();
     cx.notify();
   }
 
@@ -286,6 +300,47 @@ export default class Serial extends View {
     this.input.set_value("");
     this.draft = "";
     cx.notify();
+  }
+
+  // Terminal mode: a key as the bytes a terminal sends for it (xterm/VT100, like Pymakr).
+  // Keys pressed together are sent in one write.
+  termKey(e, cx) {
+    const m = e.modifiers ?? {};
+    const k = e.keystroke;
+    if (k === "cmd-c" && this.sel) { this.copySelection(cx); cx.stop_propagation(); return; }
+    if (k === "cmd-v") { this.paste(cx); cx.stop_propagation(); return; }
+    if (m.platform) return;                            // other ⌘ shortcuts belong to Herdr
+    const data = m.control && /^[a-z]$/.test(e.key)
+      ? String.fromCharCode(e.key.charCodeAt(0) - 96)  // Ctrl+C is 0x03, as in any terminal
+      : TERM_KEYS[e.key] ?? (e.key_char && !m.control ? e.key_char : null);
+    if (data === null) return;
+    this.type(data, cx);
+    cx.stop_propagation();
+  }
+
+  type(data, cx) {
+    if (!this.state?.connected) return;
+    if (this.sel) this.clearSelection(cx);
+    if (!this.follow) this.jumpToLatest(cx);
+    this.typed += data;
+    if (this.typedTimer) return;
+    this.typedTimer = true;
+    cx.timer.after(8, () => {
+      this.typedTimer = false;
+      const out = this.typed;
+      this.typed = "";
+      if (out) this.command("write", { data: out });
+    });
+  }
+
+  // One line goes in as typed; several lines use MicroPython's paste mode (Ctrl+E, the
+  // text, Ctrl+D), so indentation survives and the block runs once, as in Pymakr.
+  paste(cx) {
+    const text = (cx.read_from_clipboard() ?? "").replace(/\r\n?/g, "\n");
+    if (!text) return;
+    const block = text.replace(/\n+$/, "");
+    if (block.includes("\n")) this.type("\x05" + block + "\x04", cx);
+    else this.type(block, cx);
   }
 
   sendCtrl(key, cx) {
@@ -584,6 +639,12 @@ export default class Serial extends View {
 
     // Second row: view options, board signals and recording.
     const tools = h_flex().px(12).py(6).gap(6).items_center().flex_none().border_b_1().border_color(t.border)
+      .child(div().id("mode-wrap").flex_none().tooltip("Terminal: click the log and type, like Pymakr (keys go to the board as you press them). Lines: type a whole line in the send box")
+        .child(segmented("mode", ["Terminal", "Lines"], p.mode === "terminal" ? "Terminal" : "Lines", (v) => {
+          this.setPref("mode", v === "Terminal" ? "terminal" : "lines");
+          if (v === "Terminal") this.term.focus(); else this.input.focus();
+        })))
+      .child(div().w(1).h(18).bg(t.border).mx(2))
       .child(chip("t-time", "Time", p.timestamps, (_e, cx) => { this.setPref("timestamps", !p.timestamps); cx.notify(); }, "Show the time each line arrived"))
       .child(chip("t-hex", "Hex", p.hex, (_e, cx) => { this.setPref("hex", !p.hex); cx.notify(); }, "Show the raw bytes"))
       .child(chip("t-pause", this.paused ? "Paused" : "Pause", this.paused, (_e, cx) => this.togglePause(cx), "Freeze the view; data keeps arriving and recording", { color: t.blocked, w: 72 }))
@@ -608,27 +669,70 @@ export default class Serial extends View {
     const ansiColor = (fg) => !fg ? null : fg[0] === "#" ? fg : t[`ansi${fg.slice(1)}`] ?? null;
     const rowColor = (l) => l.k === "tx" ? t.accent : l.k === "sys" ? t.dim : ERROR_RE.test(l.s) ? t.ansi1 : WARN_RE.test(l.s) ? t.blocked : t.foreground;
     const selLo = this.sel ? Math.min(this.sel.a, this.sel.b) : Infinity, selHi = this.sel ? Math.max(this.sel.a, this.sel.b) : -Infinity;
-    const log = lines.length
+    // The line still arriving (a prompt, the text being typed): the bridge's "cur". In
+    // Terminal mode it is always there, with the cursor; in Lines mode only when it has text.
+    const term = p.mode === "terminal";
+    const curLine = st?.cur && (term ? connected : st.cur.s) && !this.paused && !this.filter
+      ? { ...st.cur, n: (lines[lines.length - 1]?.n ?? 0) + 0.5, k: "rx", cur: true } : null;
+    const rows = curLine ? lines.concat([curLine]) : lines;
+    const typing = term && this.term.is_focused();
+    // A run of text in the device's colours. bg paints a badge (" OK " on green).
+    const run = (text, fg, bold, dim, bg, l, grow) => div().flex_none()
+      .when(grow, (el) => el.flex_1().min_w(0).truncate())
+      .text_color(ansiColor(fg) ?? rowColor(l)).when(Boolean(bg), (el) => el.bg(ansiColor(bg)))
+      .when(bold, (el) => el.font_bold()).when(dim, (el) => el.opacity(0.6))
+      .child(text);
+    // Splits the colour runs at the cursor column: before, the character under it, after.
+    const atCursor = (l) => {
+      const segs = l.c ?? [[l.s, "", false, false, ""]];
+      const before = [], after = [];
+      let under = null, pos = 0;
+      for (const [text, fg, bold, dim, bg] of segs) {
+        const lo = pos, hi = pos + text.length;
+        pos = hi;
+        if (hi <= l.x) { before.push([text, fg, bold, dim, bg]); continue; }
+        if (lo > l.x) { after.push([text, fg, bold, dim, bg]); continue; }
+        if (l.x > lo) before.push([text.slice(0, l.x - lo), fg, bold, dim, bg]);
+        under = [text[l.x - lo], fg, bold];
+        if (l.x + 1 < hi) after.push([text.slice(l.x - lo + 1), fg, bold, dim, bg]);
+      }
+      if (l.x > pos) before.push([" ".repeat(l.x - pos), "", false, false, ""]);
+      return { before, under, after };
+    };
+    const body = (l) => {
+      if (p.hex && l.k !== "sys") return div().flex_1().min_w(0).truncate().text_color(rowColor(l)).child(l.h || "");
+      if (l.cur && term) {
+        const { before, under, after } = atCursor(l);
+        const cursor = div().flex_none().rounded(1)
+          .when(typing, (el) => el.bg(t.foreground).text_color(t.background))
+          .when(!typing, (el) => el.border_1().border_color(t.dim).text_color(rowColor(l)))
+          .child(under?.[0] && under[0] !== " " ? under[0] : "\u00a0");
+        return h_flex().flex_1().min_w(0).overflow_hidden()
+          .children(before.map(([x, fg, bo, di, bg]) => run(x.replace(/ /g, "\u00a0"), fg, bo, di, bg, l, false)))
+          .child(cursor)
+          .children(after.map(([x, fg, bo, di, bg], j) => run(x, fg, bo, di, bg, l, j === after.length - 1)));
+      }
+      if (l.c) return h_flex().flex_1().min_w(0).overflow_hidden()
+        .children(l.c.map(([x, fg, bo, di, bg], j) => run(x, fg, bo, di, bg, l, j === l.c.length - 1)));
+      return div().flex_1().min_w(0).truncate().text_color(rowColor(l)).child(l.s || " ");
+    };
+    const log = rows.length || (term && connected)
       ? div().id("serial-log-area").relative().flex_1().min_h(0).cursor_text()
+        .when(term, (el) => el.track_focus(this.term).on_key_down((e, cx) => this.termKey(e, cx)))
         .on_scroll_wheel((e, cx) => this.wheel(e, cx))
-        .on_mouse_down("left", (e, cx) => this.selectDown(e, cx))
+        .on_mouse_down("left", (e, cx) => { if (term) this.term.focus(); this.selectDown(e, cx); })
         .on_window_mouse_move((e, cx) => this.selectMove(e, cx))
         .on_window_mouse_up("left", () => { this.anchor = null; this.dragY = null; })
-        .child(v_virtual_list("serial-log", lines.length, ROW_H, (i) => String(lines[i].n), (range) => {
+        .child(v_virtual_list("serial-log", rows.length, ROW_H, (i) => rows[i].cur ? "cur" : String(rows[i].n), (range) => {
           const out = [];
           for (let i = range.start; i < range.end; i++) {
-            const l = lines[i];
-            out.push(h_flex().id(`l-${l.n}`).w_full().px(12).h(ROW_H).gap(10).items_center().font_family(mono).text_size(12)
-              .when(l.k === "rx" && ERROR_RE.test(l.s), (el) => el.bg(t.ansi1 + "14"))
+            const l = rows[i];
+            out.push(h_flex().id(l.cur ? "l-cur" : `l-${l.n}`).w_full().px(12).h(ROW_H).gap(10).items_center().font_family(mono).text_size(12)
+              .when(l.k === "rx" && !l.cur && ERROR_RE.test(l.s), (el) => el.bg(t.ansi1 + "14"))
               .when(l.n >= selLo && l.n <= selHi, (el) => el.bg(t.selected))
-              .when(p.timestamps, (el) => el.child(div().flex_none().w(100).text_color(t.dim).child(stamp(l.t))))
+              .when(p.timestamps, (el) => el.child(div().flex_none().w(100).text_color(t.dim).child(l.cur && !l.s ? "" : stamp(l.t))))
               .child(div().flex_none().w(12).text_color(l.k === "tx" ? t.accent : t.dim).child(l.k === "tx" ? "→" : l.k === "sys" ? "•" : ""))
-              .child(l.c && !p.hex
-                ? h_flex().flex_1().min_w(0).overflow_hidden().children(l.c.map(([text, fg, bold, dim], j) => div().flex_none()
-                  .when(j === l.c.length - 1, (el) => el.flex_1().min_w(0).truncate())
-                  .text_color(ansiColor(fg) ?? rowColor(l)).when(bold, (el) => el.font_bold()).when(dim, (el) => el.opacity(0.6))
-                  .child(text)))
-                : div().flex_1().min_w(0).truncate().text_color(rowColor(l)).child(p.hex && l.k !== "sys" ? (l.h || "") : (l.s || " "))));
+              .child(body(l)));
           }
           return out;
         }).track_scroll(this.scroll).size_full())
@@ -652,6 +756,16 @@ export default class Serial extends View {
         .when(canSend, (el) => el.cursor_pointer().on_click((_e, cx) => this.send(cx)))
         .tooltip(!connected ? "Connect first" : canSend ? "Send (Enter)" : "Type something to send")
         .child("Send"));
+
+    // Terminal mode: no send box; this strip says where the keys go and offers the keys
+    // a person reaches for in a MicroPython REPL.
+    const termBar = h_flex().px(12).h(40).gap(8).items_center().flex_none().border_t_1().border_color(t.border)
+      .child(div().size(8).rounded(4).flex_none().bg(typing && connected ? t.done : t.dim))
+      .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(typing && connected ? t.foreground : t.muted)
+        .child(!connected ? "Connect to type to the board" : typing ? "Typing to the board · ⌘V pastes (several lines use paste mode) · Tab completes in MicroPython" : "Click the terminal to type to the board"))
+      .child(chip("ctrl-c", "Ctrl+C", false, (_e, cx) => { this.sendCtrl("c", cx); this.term.focus(); }, CTRL_KEYS.c))
+      .child(chip("ctrl-d", "Ctrl+D", false, (_e, cx) => { this.sendCtrl("d", cx); this.term.focus(); }, CTRL_KEYS.d))
+      .child(chip("ctrl-e", "Paste mode", false, (_e, cx) => { this.sendCtrl("e", cx); this.term.focus(); }, CTRL_KEYS.e));
 
     // Status bar: a fixed strip under the log for the view state, the selection and notices.
     // It's always there at the same height, so nothing covers the log or moves it.
@@ -707,6 +821,6 @@ export default class Serial extends View {
       .child(tools)
       .child(div().relative().flex_1().min_h(0).flex().flex_col().child(log ?? empty))
       .child(statusBar)
-      .child(sendBar);
+      .child(p.mode === "terminal" ? termBar : sendBar);
   }
 }

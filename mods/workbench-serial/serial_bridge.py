@@ -16,14 +16,21 @@ going while the tab or the window is closed:
                  unless it is recording
 
 Commands: connect {port, baud, bytesize, parity, stopbits, flow, dtr, rts},
-disconnect, send {text, ending, hex}, signals {dtr, rts}, reset, record {on, folder},
-clear, quit. A port that disappears (a board resetting or unplugged) is reopened
+disconnect, send {text, ending, hex}, write {data} (keys typed in the terminal, sent
+as they are and not logged: the device echoes them), ctrl {key}, signals {dtr, rts},
+reset, record {on, folder}, clear, quit.
+
+Received bytes go through LineTerm, a terminal for the current line: colours, \b,
+ESC[K and cursor moves are applied the way a terminal (and Pymakr) shows them, so a
+MicroPython prompt with the text being typed and edited is one live line. It is
+published in state.json "cur" until a newline commits it to live.jsonl. A port that disappears (a board resetting or unplugged) is reopened
 automatically until "disconnect".
 """
 
 from __future__ import annotations
 
 import argparse
+import codecs
 import json
 import os
 import re
@@ -42,7 +49,6 @@ TAIL_MAX = 1500   # lines kept in memory and shown by the tab when not recording
 LIVE_MAX = 3000   # live.jsonl is cut back to TAIL_MAX lines past this
 LINE_MAX = 600
 FLUSH_S = 0.08  # how often new lines are appended to live.jsonl while data arrives
-PARTIAL_S = 0.15  # a line without a newline is shown after this much silence
 HEARTBEAT_S = 30
 RETRY_S = 0.7
 ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07")
@@ -109,6 +115,171 @@ def segments(text: str) -> list | None:
     if chunk:
         out.append([chunk, fg, bold, dim])
     return [[("".join(ch for ch in t if ch >= " ")), f, b, d] for t, f, b, d in out] or None
+class LineTerm:
+    """Just enough of a terminal for a serial console, one line at a time.
+
+    feed(bytes) applies printable text, SGR colours, \b, \t, ESC[K / ESC[2K and the
+    cursor moves ESC[nC, ESC[nD and ESC[nG to the current line, and returns the lines
+    a newline finished as (cells, raw, t). A lone \r also ends a line (devices that
+    end lines with CR only); CR LF is one line end. Other escape sequences are dropped.
+    A cell is [char, fg, bold, dim, bg], fg and bg as in segments() ("" = default).
+    """
+
+    def __init__(self) -> None:
+        self.decoder = codecs.getincrementaldecoder("utf-8")("replace")
+        self.style = ["", False, False, ""]
+        self.esc = ""
+        self.cr = False          # a \r waits to see whether \n follows
+        self.clear()
+
+    def clear(self) -> None:
+        self.cells: list = []
+        self.col = 0
+        self.raw = b""
+        self.t = 0.0
+
+    def feed(self, data: bytes, now: float) -> list:
+        done: list = []
+        if not self.cells and not self.raw:
+            self.t = now
+        for ch in self.decoder.decode(data):
+            if self.cr:
+                self.cr = False
+                done.append(self.commit(now))
+                if ch == "\n":
+                    continue
+            if ch != "\n":
+                self.raw += ch.encode("utf-8", "replace")
+            if self.esc:
+                self.escape(ch)
+                continue
+            if ch == "\n":
+                done.append(self.commit(now))
+            elif ch == "\r":
+                self.cr = True
+            elif ch == "\x1b":
+                self.esc = ch
+            elif ch in ("\b", "\x7f"):
+                self.col = max(0, self.col - 1)
+            elif ch == "\t":
+                self.put(" " * (8 - self.col % 8))
+            elif ch >= " ":
+                self.put(ch)
+                if len(self.cells) >= LINE_MAX:
+                    done.append(self.commit(now))
+        return done
+
+    def commit(self, now: float) -> tuple:
+        line = (self.cells, self.raw, self.t or now)
+        self.clear()
+        self.t = now
+        return line
+
+    def put(self, text: str) -> None:
+        for ch in text:
+            cell = [ch, *self.style]
+            if self.col < len(self.cells):
+                self.cells[self.col] = cell
+            else:
+                self.cells.extend([[" ", "", False, False, ""]] * (self.col - len(self.cells)))
+                self.cells.append(cell)
+            self.col += 1
+
+    def escape(self, ch: str) -> None:
+        self.esc += ch
+        e = self.esc
+        if len(e) == 2 and ch not in "[]":
+            self.esc = ""                       # a two-byte escape (ESC 7, ESC c...): dropped
+        elif e[1] == "]":
+            if ch == "\x07" or e.endswith("\x1b\\") or len(e) > 200:
+                self.esc = ""                   # OSC (window title): dropped
+        elif len(e) > 2 and "@" <= ch <= "~":
+            self.esc = ""
+            self.csi(e[2:-1], ch)
+        elif len(e) > 40:
+            self.esc = ""
+
+    def csi(self, params: str, final: str) -> None:
+        nums = [int(x) if x.isdigit() else 0 for x in params.lstrip("?").split(";")] if params else []
+        n = max(1, nums[0]) if nums else 1
+        if final == "m":
+            self.style = self.merge(nums or [0])
+        elif final == "K":
+            mode = nums[0] if nums else 0
+            if mode == 0:
+                del self.cells[self.col:]
+            elif mode == 1:
+                for i in range(min(self.col + 1, len(self.cells))):
+                    self.cells[i] = [" ", "", False, False, ""]
+            else:
+                self.cells = []
+        elif final == "D":
+            self.col = max(0, self.col - n)
+        elif final == "C":
+            self.col += n
+        elif final == "G":
+            self.col = n - 1
+        elif final == "J" and (nums[:1] == [2] or nums[:1] == [3]):
+            self.cells, self.col = [], 0
+
+    def merge(self, codes: list) -> list:
+        """The current style with SGR codes applied (the same rules as segments(), plus
+        backgrounds and reverse video, which a badge like " OK " uses)."""
+        fg, bold, dim, bg = self.style
+        i = 0
+        while i < len(codes):
+            c = codes[i]
+            if c == 0:
+                fg, bold, dim, bg = "", False, False, ""
+            elif c == 1:
+                bold = True
+            elif c == 2:
+                dim = True
+            elif c == 7:
+                fg, bg = bg or "a0", fg or "a7"
+            elif c == 22:
+                bold = dim = False
+            elif 30 <= c <= 37:
+                fg = f"a{c - 30}"
+            elif 90 <= c <= 97:
+                fg = f"a{c - 82}"
+            elif c == 39:
+                fg = ""
+            elif 40 <= c <= 47:
+                bg = f"a{c - 40}"
+            elif 100 <= c <= 107:
+                bg = f"a{c - 92}"
+            elif c == 49:
+                bg = ""
+            elif c in (38, 48) and i + 1 < len(codes):
+                color = ""
+                if codes[i + 1] == 5 and i + 2 < len(codes):
+                    color = xterm256(codes[i + 2])
+                    i += 2
+                elif codes[i + 1] == 2 and i + 4 < len(codes):
+                    color = "#%02x%02x%02x" % tuple(max(0, min(255, v)) for v in codes[i + 2:i + 5])
+                    i += 4
+                if c == 38:
+                    fg = color
+                else:
+                    bg = color
+            i += 1
+        return [fg, bold, dim, bg]
+
+
+def runs(cells: list) -> list | None:
+    """Cells as colour runs [[text, fg, bold, dim, bg], ...]; None when nothing is styled."""
+    if not any(c[1] or c[2] or c[3] or c[4] for c in cells):
+        return None
+    out: list = []
+    for ch, fg, bold, dim, bg in cells:
+        if out and out[-1][1:] == [fg, bold, dim, bg]:
+            out[-1][0] += ch
+        else:
+            out.append([ch, fg, bold, dim, bg])
+    return out
+
+
 ENDINGS = {"LF": b"\n", "CR": b"\r", "CRLF": b"\r\n", "None": b""}
 PARITY = {"None": "N", "Even": "E", "Odd": "O", "Mark": "M", "Space": "S"}
 
@@ -157,8 +328,7 @@ class Session:
         self.seq = 0
         self.dirty = True
         self.last_flush = 0.0
-        self.partial = b""
-        self.partial_t = 0.0
+        self.term = LineTerm()
         self.rx = 0
         self.tx = 0
         self.record_path = None
@@ -206,8 +376,39 @@ class Session:
                 self.error = f"Recording stopped: {e}"
                 self.stop_record()
 
+    def add_line(self, cells: list, raw: bytes, t: float) -> None:
+        """A line the terminal finished: its text, colours and raw bytes."""
+        text = "".join(c[0] for c in cells)
+        self.seq += 1
+        line = {"n": self.seq, "t": round(t, 3), "k": "rx", "s": text, "h": raw[:LINE_MAX // 3].hex(" ")}
+        colored = runs(cells)
+        if colored:
+            line["c"] = colored
+        self.lines.append(line)
+        self.pending.append(line)
+        if len(self.lines) > TAIL_MAX:
+            del self.lines[: len(self.lines) - TAIL_MAX]
+        self.dirty = True
+        if self.record_file:
+            stamp = datetime.fromtimestamp(t).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
+            try:
+                self.record_file.write(f"{stamp}   {text}\n")
+                self.record_file.flush()
+            except OSError as e:
+                self.error = f"Recording stopped: {e}"
+                self.stop_record()
+
+    def current(self) -> dict | None:
+        """The line being received or typed, with the cursor column, for the tab."""
+        term = self.term
+        if self.port is None and not term.cells:
+            return None
+        return {"t": round(term.t or time.time(), 3), "s": "".join(c[0] for c in term.cells),
+                "c": runs(term.cells), "x": term.col, "h": term.raw[:LINE_MAX // 3].hex(" ")}
+
     def state(self) -> dict:
         return {
+            "cur": self.current(),
             "pid": os.getpid(),
             "running": self.running,
             "connected": self.port is not None,
@@ -313,9 +514,10 @@ class Session:
         self.next_try = time.time() + RETRY_S
 
     def end_partial(self) -> None:
-        if self.partial:
-            self.add("rx", self.partial, self.partial_t)
-            self.partial = b""
+        """Commits the line in progress (before a system line, or when the port closes)."""
+        if self.term.cells:
+            self.add_line(*self.term.commit(time.time()))
+        self.term.clear()
 
     def read(self) -> bool:
         if self.port is None:
@@ -327,25 +529,10 @@ class Session:
             self.lost(e)
             return False
         if not data:
-            if self.partial and time.time() - self.partial_t > PARTIAL_S:
-                self.end_partial()
             return False
         self.rx += len(data)
-        now = time.time()
-        buf = self.partial + data
-        if not self.partial:
-            self.partial_t = now
-        # Lines end at \n, \r\n or a lone \r.
-        parts = re.split(rb"\r\n|\n|\r(?!$)", buf)
-        for chunk in parts[:-1]:
-            self.add("rx", chunk, self.partial_t)
-            self.partial_t = now
-        rest = parts[-1]
-        if rest.endswith(b"\r"):
-            rest = rest[:-1]
-        self.partial = rest
-        if not rest:
-            self.partial_t = now
+        for line in self.term.feed(data, time.time()):
+            self.add_line(*line)
         self.dirty = True
         return True
 
@@ -401,6 +588,8 @@ class Session:
             self.error = ""
         elif op == "send":
             self.send(cmd)
+        elif op == "write":
+            self.write_keys(str(cmd.get("data", "")))
         elif op == "ctrl":
             self.send_ctrl(str(cmd.get("key", "")))
         elif op == "signals":
@@ -461,6 +650,20 @@ class Session:
         self.tx += len(data)
         self.add("tx", data.rstrip(b"\r\n") if not cmd.get("hex") else data)
 
+    def write_keys(self, data: str) -> None:
+        """Keys typed in the terminal, as they are. Not logged: the device echoes them."""
+        if self.port is None:
+            self.error = "Not connected"
+            return
+        raw = data.encode("utf-8")
+        try:
+            self.port.write(raw)
+        except Exception as e:  # noqa: BLE001
+            self.lost(e)
+            return
+        self.tx += len(raw)
+        self.dirty = True
+
     def send_ctrl(self, key: str) -> None:
         """One control byte, like a terminal's Ctrl+<key>: Ctrl+C (0x03) interrupts a
         MicroPython program and leaves it at the >>> prompt, Ctrl+D (0x04) soft-resets it."""
@@ -476,7 +679,7 @@ class Session:
             self.lost(e)
             return
         self.tx += 1
-        self.add("sys", f"Ctrl+{key.upper()} sent")
+        self.dirty = True
 
     def commands(self) -> None:
         try:
