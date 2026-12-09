@@ -484,6 +484,9 @@ class Session:
         port.xonxoff = flow == "XON/XOFF"
         port.timeout = 0
         port.write_timeout = 1
+        # macOS and Linux let several programs open one port at once, each then getting part
+        # of the bytes. Locked, a second tab or program gets a clear "in use" instead.
+        port.exclusive = True
         # Set before opening, as chosen in the tab (both on by default, like the Arduino IDE).
         port.dtr = self.dtr
         port.rts = self.rts
@@ -509,6 +512,8 @@ class Session:
                      else f"Reconnected to {s['port']}")
         except Exception as e:  # noqa: BLE001
             msg = str(e).split(": ", 1)[-1] if "could not open port" in str(e) else str(e)
+            if "exclusively lock" in str(e):
+                msg = "it's in use by another tab or program"
             if first:
                 port = self.settings.get("port")
                 if not os.path.exists(port or ""):

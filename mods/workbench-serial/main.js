@@ -204,14 +204,24 @@ export default class Serial extends View {
   }
 
   // Starts a bridge for this tab (its own session folder) if none is running.
-  async ensureBridge() {
-    if (this.state?.running && Date.now() / 1000 - this.state.updated < 10) return;
+  // Closing the tab ends its session, so the port is free at once for another tab or
+  // program. A recording keeps going: the bridge stays, and a Serial tab offers to open it.
+  async close(_cx) {
+    if (this.dir && this.bridgeAlive() && !this.state?.record) await this.command("quit");
+  }
+
+  // Makes this tab's session folder, and returns a function that starts its bridge if none
+  // is running. The caller writes its first command in between: a new bridge reads the
+  // commands already waiting when it starts, so that command can't be missed.
+  async prepareBridge() {
+    if (this.bridgeAlive()) return () => {};
     this.session = this.session ?? `s${Date.now().toString(36)}`;
     this.setPref("lastSession", this.session);
     const dir = this.dir;
-    await exec("mkdir", ["-p", `${dir}/cmd`]);
-    await exec("touch", [`${dir}/alive`]);
-    await exec("sh", ["-c", 'nohup "$0" "$1" --dir "$2" >"$2/bridge.log" 2>&1 &', PY, `${appHome()}/mods/workbench-serial/serial_bridge.py`, dir]);
+    await exec("sh", ["-c", 'mkdir -p "$1/cmd" && touch "$1/alive"', "sh", dir]);
+    // Not awaited: the bridge is started in the background, with no tie to this tab
+    // (stdin from /dev/null), so nothing here waits on it.
+    return () => exec("sh", ["-c", 'nohup "$0" "$1" --dir "$2" </dev/null >"$2/bridge.log" 2>&1 &', PY, `${appHome()}/mods/workbench-serial/serial_bridge.py`, dir]).catch(() => {});
   }
 
   async command(op, args = {}) {
@@ -276,13 +286,14 @@ export default class Serial extends View {
     this.connecting = true;
     cx.timer.after(5000, (cx) => { if (this.connecting) { this.connecting = false; cx.notify(); } });
     cx.notify();
-    await this.ensureBridge();
+    const start = await this.prepareBridge();
     this.watch(cx);
     const p = this.prefs;
     await this.command("connect", {
       port: p.port, baud: p.baud, bytesize: p.bytesize, parity: p.parity, stopbits: p.stopbits, flow: p.flow,
       dtr: this.state?.settings?.port ? this.state.dtr : true, rts: this.state?.settings?.port ? this.state.rts : true,
     });
+    start();
     if (this.prefs.mode === "terminal") this.term.focus();
     cx.notify();
   }
