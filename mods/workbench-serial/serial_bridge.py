@@ -742,6 +742,7 @@ class Session:
         self.end_partial()
         self.stop_record()
         self.close()
+        self.want = False   # an ended session is not "waiting to reconnect"
         self.running = False
         self.flush(force=True)
 

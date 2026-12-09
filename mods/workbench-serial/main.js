@@ -140,7 +140,7 @@ export default class Serial extends View {
     cx.spawn(async (cx) => {
       for (;;) {
         const c = await nextCommand();
-        const active = this.state?.connected || this.state?.reconnecting;
+        const active = this.bridgeAlive() && (this.state?.connected || this.state?.reconnecting);
         if (c === "focus") this.input.focus();
         else if (c === "connect") await this.connect(cx);
         else if (c === "disconnect") await this.disconnect(cx);
@@ -270,6 +270,15 @@ export default class Serial extends View {
     });
     if (this.prefs.mode === "terminal") this.term.focus();
     cx.notify();
+  }
+
+  // Whether the bridge behind this.state is still running. A bridge that ended (its tab
+  // closed, or it was stopped) leaves its last state behind, possibly "connected" or
+  // "waiting to reconnect": believing it made the first click of Connect a "Stop waiting"
+  // sent to nobody, so a second click was needed.
+  bridgeAlive() {
+    const st = this.state;
+    return Boolean(st?.running) && Date.now() / 1000 - (st.updated ?? 0) < 10;
   }
 
   async disconnect(cx) {
@@ -548,8 +557,9 @@ export default class Serial extends View {
     const t = theme();
     const st = this.state;
     const p = this.prefs;
-    const connected = Boolean(st?.connected);
-    const trying = Boolean(st?.reconnecting);
+    const live = this.bridgeAlive();
+    const connected = live && Boolean(st?.connected);
+    const trying = live && Boolean(st?.reconnecting);
     const active = connected || trying;
     const recording = Boolean(st?.record);
     const font = settings();
