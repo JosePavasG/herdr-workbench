@@ -52,6 +52,8 @@ const ROW_H = 19;
 // The tab touches its session's "alive" file this often; the bridge ends a session
 // left without a tab (unless it records).
 const ALIVE_MS = 5000;
+// A session whose "alive" was touched this recently has a tab showing it.
+const ALIVE_FRESH_S = 12;
 const ERROR_RE = /\b(error|err|fail(ed|ure)?|fatal|panic|exception|abort(ed)?|guru meditation|brownout)\b/i;
 const WARN_RE = /\b(warn(ing)?|timeout|retry(ing)?)\b/i;
 
@@ -160,18 +162,31 @@ export default class Serial extends View {
     const script = 'for d in "$1"/*/; do [ -f "$d/state.json" ] || continue; a=0; [ -f "$d/alive" ] && a=$(stat -f %m "$d/alive" 2>/dev/null || stat -c %Y "$d/alive"); printf "%s\\t%s\\n" "$(basename "$d")" "$a"; done';
     const r = await exec("sh", ["-c", script, "sh", this.base]).catch(() => null);
     const found = [];
+    let lastIsBusy = false;
     for (const row of (r?.stdout ?? "").split("\n").filter(Boolean)) {
       const [id, alive] = row.split("\t");
-      // Another tab's session is skipped while that tab is alive; this tab's own last one isn't.
-      if (id === this.session || (id !== this.prefs.lastSession && Date.now() / 1000 - Number(alive) < 12)) continue;
+      // A session another open tab keeps alive is that tab's: never taken, not even the
+      // last one used ("lastSession" is shared by every Serial tab, so it may be another
+      // tab's). Its tab touches "alive" every few seconds; one gone quiet has no tab.
+      if (id === this.session) continue;
+      if (Date.now() / 1000 - Number(alive) < ALIVE_FRESH_S) {
+        if (id === this.prefs.lastSession) lastIsBusy = true;
+        continue;
+      }
       try {
         const st = JSON.parse(await readTextFile(`${this.base}/${id}/state.json`) ?? "null");
         if (st?.running && Date.now() / 1000 - st.updated < 10) found.push({ id, state: st });
       } catch {}
     }
-    // This tab's own session (the tab reloaded or Herdr restarted): take it back silently.
+    // The last session used, with no tab left (this tab reloaded or Herdr restarted): take
+    // it back silently. Right after a reload the old copy's "alive" is still fresh, so look
+    // again once it would have gone stale; if another tab still keeps it, it stays there.
     const mine = found.find((o) => o.id === this.prefs.lastSession);
     if (mine && !this.session) { this.attach(mine.id, cx); return; }
+    if (lastIsBusy && !this.session && !this.recheckedOrphans) {
+      this.recheckedOrphans = true;
+      cx.timer.after((ALIVE_FRESH_S + 1) * 1000, (cx) => { if (!this.session) this.findOrphans(cx); });
+    }
     this.orphans = found;
     cx.notify();
   }
