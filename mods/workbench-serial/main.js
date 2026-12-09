@@ -8,6 +8,8 @@
 // send, filter, error/warning highlight, pause without losing data, send history, line
 // ending choice, and long unattended recordings to a timestamped log file.
 // Keys: Enter sends, Up/Down walk the send history, Escape returns to the send box.
+// Ctrl+C, Ctrl+D, Ctrl+A, Ctrl+B and Ctrl+E send that control byte, as in a terminal
+// (MicroPython: interrupt, soft reset, raw REPL, normal REPL, paste mode).
 // Commands (keys.json or herdr-app do): workbench-serial.connect, .disconnect, .toggle,
 // .record, .clear, .pause, .reset.
 
@@ -26,6 +28,14 @@ const OPTIONS = {
 const ENDINGS = ["LF", "CR", "CRLF", "None"];
 const LOG_FOLDER = "~/Documents/Herdr Serial Logs";
 const HISTORY_MAX = 50;
+// Control keys sent as one byte, and what MicroPython does with each.
+const CTRL_KEYS = {
+  c: "Ctrl+C: stop the running program (MicroPython: back to the >>> prompt)",
+  d: "Ctrl+D: soft reset (MicroPython: restarts main.py; in paste mode, runs the pasted code)",
+  a: "Ctrl+A: raw REPL",
+  b: "Ctrl+B: normal REPL",
+  e: "Ctrl+E: paste mode (paste a block, then Ctrl+D)",
+};
 const TAIL_MAX = 1500; // lines the view keeps (the bridge keeps the same number)
 const ROW_H = 19;
 // The tab touches its session's "alive" file this often; the bridge ends a session
@@ -278,9 +288,18 @@ export default class Serial extends View {
     cx.notify();
   }
 
+  sendCtrl(key, cx) {
+    if (!this.state?.connected) return;
+    this.command("ctrl", { key });
+    cx?.notify();
+  }
+
   key(e, cx) {
     const h = this.prefs.history;
-    if (this.sel && e.keystroke === "cmd-c") {
+    const ctrl = /^ctrl-([a-z])$/.exec(e.keystroke);
+    if (ctrl && CTRL_KEYS[ctrl[1]] && this.state?.connected) {
+      this.sendCtrl(ctrl[1], cx);
+    } else if (this.sel && e.keystroke === "cmd-c") {
       this.copySelection(cx);
     } else if (this.sel && e.key === "escape") {
       this.clearSelection(cx);
@@ -624,6 +643,8 @@ export default class Serial extends View {
     const sendBar = h_flex().px(12).py(8).gap(8).items_center().flex_none().border_t_1().border_color(t.border)
       .child(h_flex().flex_1().h(32).px(10).items_center().rounded(8).border_1().border_color(connected ? t.accent : t.border).bg(t.background)
         .child(Input.new(this.input).flex_1().h_full().font_family(mono).text_size(12.5).text_color(t.foreground)))
+      .child(chip("ctrl-c", "Ctrl+C", false, (_e, cx) => this.sendCtrl("c", cx), CTRL_KEYS.c))
+      .child(chip("ctrl-d", "Ctrl+D", false, (_e, cx) => this.sendCtrl("d", cx), CTRL_KEYS.d))
       .child(div().id("ending-wrap").flex_none().tooltip("Added after each line you send. Most boards (MicroPython, Arduino) expect LF").child(segmented("ending", ENDINGS, p.ending, (v) => this.setPref("ending", v))))
       .child(chip("send-hex", "Hex", p.sendHex, (_e, cx) => { this.setPref("sendHex", !p.sendHex); cx.notify(); }, "Send hex bytes, e.g. 01 03 00 00 00 0A"))
       .child(h_flex().id("send").h(32).px(14).items_center().rounded(8).text_size(12).font_semibold()

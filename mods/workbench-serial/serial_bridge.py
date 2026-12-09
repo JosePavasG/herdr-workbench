@@ -401,6 +401,8 @@ class Session:
             self.error = ""
         elif op == "send":
             self.send(cmd)
+        elif op == "ctrl":
+            self.send_ctrl(str(cmd.get("key", "")))
         elif op == "signals":
             self.dtr = bool(cmd.get("dtr", self.dtr))
             self.rts = bool(cmd.get("rts", self.rts))
@@ -444,7 +446,9 @@ class Session:
             if cmd.get("hex"):
                 data = bytes.fromhex(re.sub(r"[^0-9a-fA-F]", "", text))
             else:
-                data = text.encode("utf-8") + ENDINGS.get(cmd.get("ending", "LF"), b"\n")
+                # A pasted block goes out line by line, each with the line ending.
+                end = ENDINGS.get(cmd.get("ending", "LF"), b"\n")
+                data = b"".join(line.encode("utf-8") + end for line in text.splitlines() or [""])
         except ValueError:
             self.error = "Invalid hex"
             return
@@ -456,6 +460,23 @@ class Session:
             return
         self.tx += len(data)
         self.add("tx", data.rstrip(b"\r\n") if not cmd.get("hex") else data)
+
+    def send_ctrl(self, key: str) -> None:
+        """One control byte, like a terminal's Ctrl+<key>: Ctrl+C (0x03) interrupts a
+        MicroPython program and leaves it at the >>> prompt, Ctrl+D (0x04) soft-resets it."""
+        if self.port is None:
+            self.error = "Not connected"
+            return
+        if len(key) != 1 or not key.isalpha():
+            return
+        byte = bytes([ord(key.upper()) - 64])
+        try:
+            self.port.write(byte)
+        except Exception as e:  # noqa: BLE001
+            self.lost(e)
+            return
+        self.tx += 1
+        self.add("sys", f"Ctrl+{key.upper()} sent")
 
     def commands(self) -> None:
         try:
