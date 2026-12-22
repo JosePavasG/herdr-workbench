@@ -49,12 +49,14 @@ const CREATURES = [
   { id: "shrimp", name: "Shrimp", tone: "ansi1" },
   { id: "sheep", name: "Lamb", tone: "foreground" },
 ];
-// Spaces wear the logo of the computer they live on: an apple for this Mac, the
+// Spaces wear the logo of the computer they live on: an apple for a Mac, the
 // four-pane window for a Windows machine. Same six states and motion as the animals.
+// A remote machine is Windows unless CONFIG.machineOs names it "macos".
 const COMPUTERS = {
-  local: { id: "apple", name: "Mac", colored: true },
-  remote: { id: "windows", name: "Windows", colored: true },
+  macos: { id: "apple", name: "Mac", colored: true },
+  windows: { id: "windows", name: "Windows", colored: true },
 };
+const computerOf = (w) => COMPUTERS[w.machine ? (CONFIG.machineOs?.[w.machine] ?? "windows") : "macos"] ?? COMPUTERS.windows;
 // Quick launchers on each space row: a new tab in that space running the program.
 // Agents start without permission prompts (--dangerously-skip-permissions). On Windows, Herdr runs argv in
 // PowerShell, which prefers an npm `.ps1` shim that a Restricted execution policy
@@ -64,7 +66,15 @@ const COMPUTERS = {
 // README): pinned spaces, the space shown at startup, Parsec peers, Antigravity
 // accounts and the folder AI launchers open in. Missing or unreadable, the defaults
 // below apply. Re-read every 30 s.
-const CONFIG_DEFAULTS = { startupSpace: null, pinnedSpaces: [], parsecPeers: {}, antigravityAccounts: [], agentFolders: {} };
+// machineOs: { "<machine>": "macos" | "windows" } picks the logo (remote default: windows).
+// machineLaunchers: { "<machine>": ["screen", "shell", ...] } limits that machine's buttons
+// to those launcher ids (prefixes match, so "agy" covers every Antigravity account);
+// a machine not listed gets them all.
+const CONFIG_DEFAULTS = { startupSpace: null, pinnedSpaces: [], parsecPeers: {}, antigravityAccounts: [], agentFolders: {}, machineOs: {}, machineLaunchers: {} };
+const launcherAllowed = (l, machine) => {
+  const only = CONFIG.machineLaunchers?.[machine ?? "local"];
+  return !Array.isArray(only) || only.some((id) => l.id === id || l.id.startsWith(`${id}-`));
+};
 let CONFIG = CONFIG_DEFAULTS;
 async function loadConfig() {
   try {
@@ -532,7 +542,7 @@ export default class Spaces extends View {
   }
 
   avatar(w, name, t) {
-    const mascot = w.machine ? COMPUTERS.remote : COMPUTERS.local;
+    const mascot = computerOf(w);
     const state = this.mascotState(w);
     const art = `mods/workbench-spaces/critters/${mascot.id}-${state}.svg`;
     const sprite = (mascot.colored ? image(art) : svg(art).text_color(t[mascot.tone] ?? t.accent))
@@ -553,7 +563,7 @@ export default class Spaces extends View {
 
   launchers(w, t) {
     const machine = w.machine ? ` on ${w.machine}` : "";
-    return h_flex().flex_none().gap(2).items_center().children(launchers().filter((l) => !l.remoteOnly || w.machine).map((l) =>
+    return h_flex().flex_none().gap(2).items_center().children(launchers().filter((l) => (!l.remoteOnly || w.machine) && launcherAllowed(l, w.machine)).map((l) =>
       h_flex().id(`launch-${l.id}-${w.id}`).size(20).flex_none().items_center().justify_center().rounded(5)
         .cursor_pointer()
         .tooltip(l.local ? `Open ${l.name} to see ${this.label(w)}` : `New ${l.name} tab in ${this.label(w)}${machine}`)
